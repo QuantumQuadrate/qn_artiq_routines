@@ -11091,3 +11091,401 @@ def _microwave_Rabi_2_FORT_off_window(self, lead_us):
 
     self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
     self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+
+
+@kernel
+def holding_echo_DD_MWRFm11_experiment(self):
+    """
+    Node1 coherence extension (2026-12-03): MW+RF Hahn echo, XY4 and XY8 on the magic pair F=1,mF=-1 <-> F=2,mF=+1
+    at the HOLDING FORT set point, with an interleaved final-pulse phase scan and matched survival and population
+    controls in every scan point.
+
+    Built from holding_Ramsey_echo_MWRFm11_experiment (Stage B, 11-25), which stays unchanged: the same loading and
+    first shot, OP DMA "CW_optical_pumping" (coil switch + t_OP_coil_relax_time at the SCIENCE set point), holding
+    entry and exit, MW01 preparation, state-selective blow-away (dark twin for the survival control), 0.1 ms and second
+    shot, and the same per-row and per-point datasets. Every difference is marked ###.
+
+    1- loads an atom; first shot at the science set point (amplitudes[1])
+    2- OP DMA: PGC->OP coil switch (Zotino LDAC), delay(t_OP_coil_relax_time) at the SCIENCE set point, D1 pumping
+       into F=1,mF=0
+    3- holding entry: dds_FORT.set(amplitudes[2]) (abrupt step, as Stage B)
+    4- MW01 pi pulse F=1,mF=0 -> F=2,mF=+1 (t_microwave_01_pulse)
+    5- pi/2 (POW prep) - storage T with N refocusing pi pulses (POW per pulse) - analysis pi/2 (POW phi)
+    6- holding exit: dds_FORT.set(amplitudes[1]); blow away F=2 (dark twin for the survival control); 0.1 ms; second
+       shot; end_measurement. bright = population in F=1 (|1,-1>) among survivors, times survival.
+
+    Scan variables (no new ExperimentVariables):
+        T = t_delay_between_shots (s, global): STORAGE time, from the switch-off of the first pi/2 to the switch-on
+            of the analysis pi/2, refocusing pulses included. Free evolution = T - N * t_pi (recorded per row).
+        dummy_variable (global) = condition code c = 100 * init + seq, an integer:
+            seq  N  refocusing pi phases (turns)         name
+             0   0  -                                   Ramsey
+             1   1  0.25                                Hahn (pi about Y, Stage B's echo)
+             2   2  0, 0.25                             X-Y   (short-time axis test: the fringe moves by 2 x angle(X, Y))
+             3   2  0, 0                                X-X   (its reference: identity up to pulse errors)
+             4   4  0, 0.25, 0, 0.25                    XY4
+             8   8  0, 0.25, 0, 0.25, 0.25, 0, 0.25, 0  XY8
+            init 0: first pi/2 at POW 0    -> state along the Y axis of the drive frame (Stage B's preparation)
+            init 1: first pi/2 at POW 0.25 -> state along the X axis
+            (the sign along each axis and the two-photon phase sign are not calibrated: only phase differences count)
+
+    Timing, in RTIO mu, anchored with at_mu from t1 = the first pulse's switch-off:
+        pi pulse k (k = 0..N-1) switches on at t1 + (T_mu (2k+1)) // (2N) - t_pi_mu // 2 and lasts t_pi_mu, so its
+            centre sits at T (2k+1)/(2N) (finite-width pulses centred on the ideal instants; Hahn: T/2)
+        analysis pi/2 switches on at t1 + T_mu and lasts t_half_mu
+        every phase write sits in a dark gap: the first-pulse write follows the MW01 switch-off directly (its
+        IO_UPDATE ~1.24 us later, switches closed), every later write starts 2 us after the preceding switch-off
+        (~1.26 us long). Asserted: every gap >= 10 us (10000 mu), i.e. T >= N (t_pi + 20 us) for N > 0,
+        T >= 10 us for N = 0.
+        T_mu, t_pi_mu and t_half_mu = int64(x / ref_period + 0.5) (rounded, as delay() rounds), played with delay_mu so
+        the schedule and the pulses use the same numbers.
+    Phase reference: dds_microwaves and dds_MW_RF in PHASE_MODE_CONTINUOUS. One frequency word
+        (f_microwaves_m11_dds) from the first pi/2 to the analysis pi/2, so no accumulator is cleared inside the
+        coherent window and every pulse of a shot sees the same running phase; axes are set only by the POW offset
+        (turns): X = 0 (16384 x 0), Y = 0.25 (16384), analysis j/8 (8192 j). dds_MW_RF is never set here (only by
+        Base initialize_hardware, once per scan point), so its phase runs free and is common to all pulses.
+
+    Shot cycle (k = measurement % 12, measurement only advances in end_measurement):
+        k              0  1  2   3  4  5   6  7  8   9 10 11
+        shot           A  A  Cs  A  A  C2  A  A  C1  A  A  Cs
+        phase j, even  0  4  -   2  6  -   1  5  -   3  7  -    (cycle = measurement // 12 even)
+        phase j, odd   4  0  -   6  2  -   5  1  -   7  3  -    (odd cycles swap each opposite pair)
+        A  = the point's sequence with the analysis pi/2 at j/8 turn (all 8 phases per cycle). The swap gives the
+             phases j and j+4 the same mix of predecessor shots over two cycles, so a survival that depends on
+             atom reuse (fresh load vs reused after a bright shot) cannot tilt the first-harmonic fringe.
+        Cs = survival: no MW01, no MW+RF, dark blow-away twin
+        C2 = |2,+1> retention: MW01, no MW+RF, real blow-away (bright = preparation error or F=2 -> F=1 over T)
+        C1 = |1,-1> retention: MW01, then a pi (t_pi) in the first-pulse slot, no other MW+RF, real blow-away
+        Every shot plays the identical timeline (every DDS set, phase write, anchor and delay); controls only leave
+        switches closed, except C1, whose first pulse is t_pi long, so its schedule (anchored from its own switch-off)
+        runs 0.5 t_pi later.
+
+    Datasets (all seeded in Base.initialize_result_state; appended under end_measurement's in_health_check guard, so
+    row i matches row i of AllSPCMs_RO1/RO2 after the seed):
+        holding_shot_type_of_row   (int)   c for A shots; 1000 Cs, 1100 C1, 1200 C2
+        holding_phase_turns_of_row (float) analysis POW in turns (A shots; 0.0 for controls)
+        holding_dark_time_of_row   (float) programmed free evolution in s: T_mu - N t_pi_mu (A), T_mu (controls)
+        holding_exposure_of_row    (float) holding-entry FORT set call -> holding-exit FORT set call, s
+        holding_entry_mu_of_row    (int)   now_mu() at the holding-entry FORT set call
+        per scan point, after the feedback: holding_set_point_V, holding_APD_V, holding_APD_dark_V, holding_amplitude
+
+    Asserted: the condition code is one of the table's, the gaps above, t_MW_RF_pi_pulse > 0, t_microwave_01_pulse > 0,
+    t_pumping > 0, t_blowaway >= t_BA_chop_period, enable_laser_feedback, set_point_FORT_APD_holding > 0,
+    not blowaway_light_off, n_measurements % 12 == 0 (whole shot cycles).
+
+    Master-satellite single-node only (Base seeds); not for the standalone stack.
+    """
+
+    ### NEW: the condition code (dummy_variable) and the refocusing table
+    c = int32(self.dummy_variable + 0.5)
+    init = c // 100
+    seq = c % 100
+    assert self.dummy_variable > -0.001 and abs(self.dummy_variable - float(c)) < 0.001, \
+        "dummy_variable must be an integer condition code 100 * init + seq"
+    assert init == 0 or init == 1, "init (dummy_variable // 100) must be 0 or 1"
+    assert seq == 0 or seq == 1 or seq == 2 or seq == 3 or seq == 4 or seq == 8, "seq must be 0, 1, 2, 3, 4 or 8"
+    n_pi = seq
+    if seq == 3:
+        n_pi = 2
+    prep_turns = 0.25 * float(init)
+    xy8_turns = [0.0, 0.25, 0.0, 0.25, 0.25, 0.0, 0.25, 0.0]  ### XY8; XY4 and X-Y are its first 4 and 2 entries
+    analysis_j = [0, 4, 2, 6, 1, 5, 3, 7]  ### bit-reversed order of the 8 analysis phases j/8 turn
+
+    ### NEW: pulse lengths and the storage schedule, computed once, in mu
+    t_pi_mu = int64(self.t_MW_RF_pi_pulse / self.core.ref_period + 0.5)  ### rounded like delay()
+    t_half_mu = int64(0.5 * self.t_MW_RF_pi_pulse / self.core.ref_period + 0.5)  ### rounded like delay()
+    T_mu = int64(self.t_delay_between_shots / self.core.ref_period + 0.5)  ### rounded, all in int64
+    gap_mu = int64(10 * us / self.core.ref_period + 0.5)  ### 10000 mu (seconds_to_mu would floor to 9999)
+    if n_pi > 0:
+        assert T_mu >= int64(n_pi) * (t_pi_mu + 2 * gap_mu), "T too short: need T >= N (t_pi + 20 us)"
+    else:
+        assert T_mu >= gap_mu, "T too short: need T >= 10 us"
+    free_A_s = self.core.mu_to_seconds(T_mu - int64(n_pi) * t_pi_mu)
+    free_C_s = self.core.mu_to_seconds(T_mu)
+
+    assert self.t_MW_RF_pi_pulse > 0.0, "t_MW_RF_pi_pulse must be > 0 (pi/2 = 0.5 * t_MW_RF_pi_pulse)"
+    assert self.t_microwave_01_pulse > 0.0, "t_microwave_01_pulse must be > 0 (MW01 state preparation)"
+    assert self.t_pumping > 0.0, "t_pumping must be > 0 (else no optical pumping and no OP coil switch)"
+    assert self.t_blowaway >= self.t_BA_chop_period, "t_blowaway must be >= t_BA_chop_period"
+    assert self.enable_laser_feedback, "enable_laser_feedback must be True (else the holding amplitude is 0)"
+    assert self.set_point_FORT_APD_holding > 0.0, "set_point_FORT_APD_holding must be > 0"
+    assert not self.blowaway_light_off, "blowaway_light_off must be False (state-selective blow-away needed)"
+    assert self.n_measurements % 12 == 0, "n_measurements must be a multiple of 12 (whole shot cycles)"
+
+    self.core.reset()
+    delay(1 * ms)
+
+    ### this scan point's holding set point, written before the feedback (as Stage B: the stabilizer copied the stored
+    ### set points at prepare, so an overridden set_point_FORT_APD_holding would not reach the loop otherwise)
+    self.stabilizer_FORT.set_points[2] = self.set_point_FORT_APD_holding
+
+    self.n_feedback_per_iteration = 2
+    self.n_atom_loaded_per_iteration = 0
+
+    if self.enable_laser_feedback:
+        delay(0.1 * ms)  ### necessary to avoid underflow
+        ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+        run_feedback_and_record_FORT_MM_power(self)
+        delay(1 * ms)
+
+    ### holding-level FORT APD readings, once per scan point, right after the feedback (as Stage B)
+    if self.enable_laser_feedback:
+        APD_buf = np.array([0.0] * 8)
+        holding_APD_V = 0.0
+        holding_APD_dark_V = 0.0
+        APD_avgs = 200
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        self.dds_FORT.sw.on()
+        delay(1 * ms)
+        for i in range(APD_avgs):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            holding_APD_V += APD_buf[6]
+        holding_APD_V /= APD_avgs
+
+        self.dds_FORT.sw.off()
+        delay(1 * ms)
+        for i in range(APD_avgs):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            holding_APD_dark_V += APD_buf[6]
+        holding_APD_dark_V /= APD_avgs
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)
+        self.dds_FORT.sw.on()
+        delay(0.1 * ms)
+
+        self.append_to_dataset('holding_set_point_V', self.stabilizer_FORT.set_points[2])
+        self.append_to_dataset('holding_APD_V', holding_APD_V)
+        self.append_to_dataset('holding_APD_dark_V', holding_APD_dark_V)
+        self.append_to_dataset('holding_amplitude', self.stabilizer_FORT.amplitudes[2])
+        self.core.break_realtime()
+        delay(1 * ms)
+
+    record_chopped_blow_away(self)
+    record_chopped_blow_away_dark(self)
+    record_CW_optical_pumping(self)
+
+    ba_dma_handle = self.core_dma.get_handle("chopped_blow_away")
+    ba_dark_dma_handle = self.core_dma.get_handle("chopped_blow_away_dark")
+    CW_OP_handle = self.core_dma.get_handle("CW_optical_pumping")
+
+    self.core.break_realtime()
+
+    delay(1 * ms)
+
+    ### both qubit DDSes in PHASE_MODE_CONTINUOUS; the phase-carrying sets below also pass it explicitly
+    self.dds_microwaves.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_MW_RF.set_phase_mode(PHASE_MODE_CONTINUOUS)
+
+    self.dds_microwaves.sw.on()  ### turns on the DDS not the switches.
+    self.dds_MW_RF.sw.off()  ### turn off RF
+
+    delay(1 * ms)
+
+    self.measurement = 0  # advances in end_measurement
+
+    while self.measurement < self.n_measurements:
+
+        ### NEW: shot cycle of 12 (see the docstring table)
+        k = self.measurement % 12
+        shot = 0  ### 0 A (analysis shot), 1 Cs survival, 2 C2 |2,+1> retention, 3 C1 |1,-1> retention
+        if k == 2 or k == 11:
+            shot = 1
+        elif k == 5:
+            shot = 2
+        elif k == 8:
+            shot = 3
+        phase_turns = 0.0
+        if shot == 0:
+            i_j = k - (k + 1) // 3
+            if (self.measurement // 12) % 2 == 1:
+                i_j = i_j + 1 - 2 * (i_j % 2)  ### odd cycles swap each opposite pair: 0<->4, 2<->6, 1<->5, 3<->7
+            phase_turns = float(analysis_j[i_j]) * 0.125
+        mw01_on = shot != 1
+        first_on = shot == 0 or shot == 3
+        rest_on = shot == 0  ### refocusing pi pulses and the analysis pi/2
+        first_mu = t_half_mu
+        if shot == 3:
+            first_mu = t_pi_mu
+        if shot == 0:
+            shot_type = c
+            dark_time_s = free_A_s
+        elif shot == 1:
+            shot_type = 1000  ### Cs
+            dark_time_s = free_C_s
+        elif shot == 3:
+            shot_type = 1100  ### C1
+            dark_time_s = free_C_s
+        else:
+            shot_type = 1200  ### C2
+            dark_time_s = free_C_s
+
+        self.ttl_exc0_switch.on()  # turns off the excitation
+
+        if self.advance_if_atom_in_first_shot:
+            ### Keep a measurement only once the FIRST SHOT really saw an atom (as Stage B).
+            atom_confirmed = False
+            confirm_tries = 0
+            while (not atom_confirmed
+                   and confirm_tries < self.max_loading_rounds):
+                confirm_tries += 1
+
+                load_until_atom_smooth_FORT_recycle(self)
+                delay(10 * us)
+
+                first_shot(self)
+
+                if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                        > self.single_atom_threshold):
+                    atom_confirmed = True
+                else:
+                    self.AllSPCMs_RO2 = 0
+                    self.core.break_realtime()
+
+            self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+            self.core.break_realtime()
+
+        else:
+            load_until_atom_smooth_FORT_recycle(self)
+            delay(10 * us)
+
+            first_shot(self)
+
+        delay(1 * ms)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        ### first_shot doesn't turn off the fiber AOMs.
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        delay(0.1 * ms)
+        if not self.PGC_and_RO_with_on_chip_beams:
+            self.dds_AOM_A5.sw.off()
+            self.dds_AOM_A6.sw.off()
+
+        ############################ optical pumping phase - pumps atoms into F=1,m_F=0 (coil wait inside the DMA)
+        if self.t_pumping > 0.0:
+            delay(10 * us)
+            self.core_dma.playback_handle(CW_OP_handle)
+            delay(10 * us)
+
+        ############################ microwave phase to transfer population from F=1,mF=0 to F=2,mF=1
+        self.dds_microwaves.set(frequency=self.f_microwaves_01_dds, amplitude=dB_to_V(self.p_microwaves))
+        delay(5 * us)
+
+        t_hold_entry = now_mu()
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        delay(2 * us)
+
+        if mw01_on:
+            self.ttl_microwave_switch.off()
+        delay(self.t_microwave_01_pulse)
+        if mw01_on:
+            self.ttl_microwave_switch.on()
+
+        ############################ NEW: pi/2 - storage T with N refocusing pi pulses - analysis pi/2
+        ####### first pulse (pi/2 at POW prep_turns; C1: a pi)
+        self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                phase=prep_turns, phase_mode=PHASE_MODE_CONTINUOUS)
+        delay(2 * us)
+
+        if first_on:
+            with parallel:
+                self.ttl_microwave_switch.off()  ### turn on MW
+                self.dds_MW_RF.sw.on()  ### turn on RF
+        delay_mu(first_mu)
+        if first_on:
+            with parallel:
+                self.ttl_microwave_switch.on()  ### turn off MW
+                self.dds_MW_RF.sw.off()  ### turn off RF
+
+        t1 = now_mu()  ### the storage clock: every later pulse is anchored from this switch-off
+
+        ####### refocusing pi pulses, centred at T (2i+1)/(2N); each phase write in the dark gap before its pulse
+        for i in range(n_pi):
+            pi_turns = xy8_turns[i]
+            if seq == 1:
+                pi_turns = 0.25
+            elif seq == 3:
+                pi_turns = 0.0
+            delay(2 * us)
+            self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                    phase=pi_turns, phase_mode=PHASE_MODE_CONTINUOUS)
+            at_mu(t1 + (T_mu * int64(2 * i + 1)) // int64(2 * n_pi) - t_pi_mu // 2)
+            if rest_on:
+                with parallel:
+                    self.ttl_microwave_switch.off()  ### turn on MW
+                    self.dds_MW_RF.sw.on()  ### turn on RF
+            delay_mu(t_pi_mu)
+            if rest_on:
+                with parallel:
+                    self.ttl_microwave_switch.on()  ### turn off MW
+                    self.dds_MW_RF.sw.off()  ### turn off RF
+
+        ####### analysis pi/2 at POW phase_turns, switched on at t1 + T
+        delay(2 * us)
+        self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                phase=phase_turns, phase_mode=PHASE_MODE_CONTINUOUS)
+        at_mu(t1 + T_mu)
+
+        if rest_on:
+            with parallel:
+                self.ttl_microwave_switch.off()  ### turn on MW
+                self.dds_MW_RF.sw.on()  ### turn on RF
+        delay_mu(t_half_mu)
+        if rest_on:
+            with parallel:
+                self.ttl_microwave_switch.on()  ### turn off MW
+                self.dds_MW_RF.sw.off()  ### turn off RF
+
+        t_hold_exit = now_mu()
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+        delay(2 * us)
+
+        ############################ blow-away phase - push out atoms in F=2 only (Cs: dark twin)
+        if self.t_blowaway > 0.0:
+            if shot == 1:
+                self.core_dma.playback_handle(ba_dark_dma_handle)
+            else:
+                self.core_dma.playback_handle(ba_dma_handle)
+
+        delay(0.1 * ms)
+
+        second_shot(self)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+        self.dds_AOM_A6.sw.off()
+
+        end_measurement(self)
+
+        if not self.in_health_check:
+            self.append_to_dataset('holding_shot_type_of_row', shot_type)
+            self.append_to_dataset('holding_phase_turns_of_row', phase_turns)
+            self.append_to_dataset('holding_dark_time_of_row', dark_time_s)
+            self.append_to_dataset('holding_exposure_of_row', self.core.mu_to_seconds(t_hold_exit - t_hold_entry))
+            self.append_to_dataset('holding_entry_mu_of_row', t_hold_entry)
+            self.core.break_realtime()
+        delay(1 * ms)
+
+    self.core.break_realtime()
+    delay(1 * ms)
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.dds_microwaves.sw.off()
