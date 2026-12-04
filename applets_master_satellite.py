@@ -245,6 +245,9 @@ FIRST_SHOT_ALIVE_EXPERIMENTS = (
     "Two_nodes_atom_atom_parity_2_experiment",
     # parity_2 with ZZ_3's coil reset between excitation cycles (2026-11-17).
     "Two_nodes_atom_atom_parity_3_experiment",
+    # parity_3 with Node1's phase programmable, and its one-click local phase scan (2026-11-26).
+    "Two_nodes_atom_atom_parity_4_experiment",
+    "Two_nodes_atom_atom_local_phase_experiment",
 )
 
 #: Applets that were defined but not enabled on Node1 (several were enabled

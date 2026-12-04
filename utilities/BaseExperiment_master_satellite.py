@@ -1822,6 +1822,15 @@ class BaseExperimentMasterSatellite:
                 # n_atom_loaded_per_iteration count loads across attempts
                 # rather than measurements.
                 "n_first_shot_confirm_tries",
+                # One entry per measurement of holding_survival_MWRFm11_experiment
+                # and holding_Ramsey_echo_MWRFm11_experiment, appended beside
+                # AllSPCMs_RO1/RO2 under the same in_health_check guard, so row
+                # i matches row i of the shots: the shot type, 0 Ramsey, 1 echo,
+                # 2 / 3 survival control Ramsey- / echo-timed (2026-11-24).
+                "holding_shot_type_of_row",
+                # The same rows: now_mu() at the holding-entry FORT set call,
+                # RTIO machine units.
+                "holding_entry_mu_of_row",
             ]
         )
         for dataset_name in integer_series:
@@ -1916,6 +1925,21 @@ class BaseExperimentMasterSatellite:
             "Sampler0_test",
             "Sampler1_test",
             "Sampler2_test",
+            # One entry per measurement of the two holding-power experiments,
+            # beside holding_shot_type_of_row: the final-pulse phase in turns,
+            # the programmed dark time and the programmed holding exposure
+            # (holding-entry to holding-exit FORT set call), both in s.
+            "holding_phase_turns_of_row",
+            "holding_dark_time_of_row",
+            "holding_exposure_of_row",
+            # One entry per scan point of the same experiments, after the
+            # feedback: the holding set point used (FORT APD V), the FORT APD
+            # at the holding amplitude and with the FORT RF off (200 averages
+            # each), and the holding DDS amplitude the feedback landed on.
+            "holding_set_point_V",
+            "holding_APD_V",
+            "holding_APD_dark_V",
+            "holding_amplitude",
         )
         for dataset_name in float_series:
             experiment.set_dataset(dataset_name, [0.0], broadcast=True)

@@ -1472,14 +1472,92 @@ def record_chopped_blow_away(self):
         self.dds_AOM_A3.sw.off()
         self.dds_AOM_A4.sw.off()
         self.dds_AOM_A5.sw.off()
-
+        ### A6 set in both branches: without it light off put 9 events at one timestamp (RTIO sequence error)
+        self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=dB_to_V(-7.0))
         if self.blowaway_light_off:
             self.dds_cooling_DP.sw.off()
             self.dds_AOM_A6.sw.off()
         else:
-            self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=dB_to_V(-7.0))
             self.dds_AOM_A6.sw.on()
             self.dds_cooling_DP.sw.on()
+
+        ### Chopped FORT sequence
+        start = now_mu()
+
+        for i in range(n_chop_cycles):
+            at_mu(start + i * period_mu)
+            self.dds_FORT.sw.off()
+
+            at_mu(start + i * period_mu + BA_pulse_length_mu)
+            self.dds_FORT.sw.on()
+
+        at_mu(start + n_chop_cycles * period_mu)
+        self.dds_FORT.sw.on()
+
+        ### Turn off blow-away light
+        self.dds_cooling_DP.sw.off()
+        self.ttl_repump_switch.on()
+        self.dds_AOM_A6.sw.off()
+
+        ### Restore normal RF settings
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_RO, amplitude=self.ampl_cooling_DP_MOT)
+        self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self.stabilizer_AOM_A6.amplitude)
+
+@kernel
+def record_chopped_blow_away_dark(self):
+    """Record the DARK twin of the chopped blow-away as DMA, "chopped_blow_away_dark".
+
+    The survival-control blow-away of holding_survival_MWRFm11_experiment and
+    holding_Ramsey_echo_MWRFm11_experiment: record_chopped_blow_away with the blow-away
+    light kept OFF, so a control shot spends the blow-away's time, coil change and FORT
+    chops but no state-selective light reaches the atom.
+
+    Identical events at identical times: repump off, blow-away coils and the 1 ms coil
+    relaxation, cooling DP set to the blow-away frequency, A1-A5 off, the same A6 set (so the
+    SPI timing and the chop start are the same), the same n_chop_cycles FORT chops and the
+    same restores. The only difference is the light branch: the two calls that turn the light
+    ON in record_chopped_blow_away (dds_AOM_A6.sw.on, dds_cooling_DP.sw.on) are sw.off()
+    here. Both are already off at that point (the OP DMA leaves them off), so these keep the
+    event count without changing a switch. Independent of blowaway_light_off.
+
+    Not an experiment function: no "experiment" in the name, so the GVS registry skips it.
+    """
+
+    n_chop_cycles = int(self.t_blowaway / self.t_BA_chop_period + 0.5)
+    assert n_chop_cycles >= 1, "t_blowaway should be >= t_BA_chop_period"
+
+    BA_pulse = self.t_BA_chop_period * 0.35
+    period_mu = self.core.seconds_to_mu(self.t_BA_chop_period)
+    BA_pulse_length_mu = self.core.seconds_to_mu(BA_pulse)
+
+    with self.core_dma.record("chopped_blow_away_dark"):  ### the dark twin of "chopped_blow_away"
+
+        self.ttl_repump_switch.on()  ### Repump AOM OFF
+
+        ### Set blow-away coil voltages using forward scheduling
+        self.zotino0.write_dac(self.coil_channels[0], self.AZ_bottom_volts_blowaway)
+        self.zotino0.write_dac(self.coil_channels[1], -self.AZ_bottom_volts_blowaway)
+        self.zotino0.write_dac(self.coil_channels[2], self.AX_volts_blowaway)
+        self.zotino0.write_dac(self.coil_channels[3], self.AY_volts_blowaway)
+        delay(1.5 * us)
+        self.zotino0.load()
+
+        delay(1 * ms)  ### Physical coil-relaxation time
+
+        ### Configure blow-away light
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_blowaway, amplitude=self.ampl_cooling_DP_MOT)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+
+        ### DARK: the light branch of record_chopped_blow_away (blowaway_light_off False) with its two
+        ### sw.on() replaced by sw.off(). The A6 set stays, so the timing below is identical.
+        self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=dB_to_V(-7.0))
+        self.dds_AOM_A6.sw.off()
+        self.dds_cooling_DP.sw.off()
 
         ### Chopped FORT sequence
         start = now_mu()
@@ -6104,6 +6182,1171 @@ def microwave_Ramsey_MWRFm11_experiment(self):
     self.dds_microwaves.sw.off()
 
 @kernel
+def holding_survival_MWRFm11_experiment(self):
+    """
+    Stage A of the Node1 holding-power study: atom survival at the HOLDING FORT set point versus the added hold,
+    with no MW/RF drive and no state-selective blow-away.
+
+    Built from microwave_Ramsey_MWRFm11_experiment: same order, same comments where unchanged, every difference
+    marked ###. Every shot is the Ramsey-timed survival control of holding_Ramsey_echo_MWRFm11_experiment
+    (shot_type 2): the parent's timeline with every DDS set and every delay kept (MW01 slot, both pi/2 slots, the
+    final-pulse phase write at POW 0), but ttl_microwave_switch and dds_MW_RF.sw are never switched, and the dark
+    blow-away DMA "chopped_blow_away_dark" (record_chopped_blow_away_dark: same coils, chops and timing, light off)
+    replaces "chopped_blow_away". The second shot is state-insensitive (cooling + repump), so retention = survival;
+    an atom missing in the second shot is lost, never a qubit state.
+
+    1- loads an atom; first shot at the science set point (amplitudes[1])                            (unchanged)
+    2- OP DMA "CW_optical_pumping": PGC->OP coil switch (Zotino LDAC), delay(t_OP_coil_relax_time) at the
+       SCIENCE set point, D1 pumping into F=1,mF=0                                                     (unchanged)
+    3- holding entry: dds_FORT.set(amplitudes[2]), the existing abrupt step (no ramp, not moved)      (unchanged)
+    4- MW01 slot (t_microwave_01_pulse), pi/2 slot, dark T, pi/2 slot; no switch is ever opened
+    5- holding exit: dds_FORT.set(amplitudes[1]); dark blow-away; 0.1 ms; second shot; end_measurement
+
+    Timeline from holding entry (programmed):
+        dds_FORT.set(amplitudes[2]) (~1.26 us SPI, IO_UPDATE ~1.25 us after the call), 2 us
+        MW01 slot: t_microwave_01_pulse
+        dds_microwaves.set(f_microwaves_m11_dds, POW 0, CONTINUOUS) (~1.26 us), 2 us
+        pi/2 slot: 0.5 * t_MW_RF_pi_pulse
+        dark T = t_delay_between_shots, anchored with at_mu from the end of the first slot; inside it, after
+            2 us, the final-pulse phase write at POW 0 (kept so the timeline equals the Stage B Ramsey-timed control)
+        pi/2 slot: 0.5 * t_MW_RF_pi_pulse
+        holding exit: dds_FORT.set(amplitudes[1])
+    So holding_exposure_of_row = T + t_microwave_01_pulse + t_MW_RF_pi_pulse + ~6.5 us of DDS writes and waits.
+    The coil wait (t_OP_coil_relax_time, from the OP LDAC) ends before the D1 pumping, i.e. entirely at the science
+    set point, before holding entry.
+
+    Added hold: T = t_delay_between_shots (s, GVS scan_variable1), the dark time between the two pi/2 slots.
+    T_mu = round(T / ref_period), as delay() rounds. The "0 added hold" point is T = 10 us, the shortest valid T:
+    it still includes the fixed slots above, so it measures all loss up to the earliest interrogation endpoint, not
+    an instantaneous drop. Holding power: set_point_FORT_APD_holding (FORT APD volts; GVS scan_variable2 or an
+    override), written into self.stabilizer_FORT.set_points[2] at kernel start BEFORE the feedback (the stabilizer
+    copied the stored value at prepare, aom_feedback.py), so the per-point feedback and the loader's feedback
+    re-runs servo amplitudes[2] to it. Loading [0] and science [1] are never written; nothing is persisted.
+
+    Datasets (all seeded in Base.initialize_result_state):
+        per measurement, appended after end_measurement under its in_health_check guard, so row i aligns with row i
+        of AllSPCMs_RO1/RO2 after the seed:
+            holding_shot_type_of_row   (int)   always 2 here (control, Ramsey-timed)
+            holding_phase_turns_of_row (float) always 0.0 here
+            holding_dark_time_of_row   (float) T_mu in s
+            holding_exposure_of_row    (float) holding-entry FORT set call -> holding-exit FORT set call, s
+            holding_entry_mu_of_row    (int)   now_mu() at the holding-entry FORT set call
+        per scan point, after the feedback:
+            holding_set_point_V        (float) stabilizer_FORT.set_points[2], FORT APD V
+            holding_APD_V              (float) FORT APD (200 averages) with the FORT at amplitudes[2]
+            holding_APD_dark_V         (float) FORT APD (200 averages) with the FORT RF switch off
+            holding_amplitude          (float) stabilizer_FORT.amplitudes[2] after the feedback
+
+    Asserted: t_delay_between_shots >= 10 us, t_MW_RF_pi_pulse > 0, t_microwave_01_pulse > 0, t_pumping > 0 (else no
+    OP and no coil switch), t_blowaway >= t_BA_chop_period, enable_laser_feedback (else amplitudes[2] = 0, i.e. the
+    FORT off at holding), set_point_FORT_APD_holding > 0. t_MW_RF_pulse is NOT read.
+
+    Master-satellite single-node only (Base seeds); not for the standalone stack.
+    """
+
+    ### NEW: guards. The matched timeline needs nonzero slots (a zero pulse time would shorten it silently), the
+    ### holding amplitude only exists after feedback, and the shortest dark interval must hold a phase write.
+    assert self.t_delay_between_shots >= 10 * us, "t_delay_between_shots must be >= 10 us"
+    assert self.t_MW_RF_pi_pulse > 0.0, "t_MW_RF_pi_pulse must be > 0 (it sets the pi/2 slots)"
+    assert self.t_microwave_01_pulse > 0.0, "t_microwave_01_pulse must be > 0 (it sets the MW01 slot)"
+    assert self.t_pumping > 0.0, "t_pumping must be > 0 (else no optical pumping and no OP coil switch)"
+    assert self.t_blowaway >= self.t_BA_chop_period, "t_blowaway must be >= t_BA_chop_period"
+    assert self.enable_laser_feedback, "enable_laser_feedback must be True (else the holding amplitude is 0)"
+    assert self.set_point_FORT_APD_holding > 0.0, "set_point_FORT_APD_holding must be > 0"
+
+    self.core.reset()
+    delay(1 * ms)
+
+    ### NEW: this scan point's holding set point. The FORT FeedbackChannel copied the STORED set points when the
+    ### stabilizer was built at prepare (aom_feedback.py), so a scanned or overridden set_point_FORT_APD_holding
+    ### never reaches the loop otherwise. Written before the feedback, so the feedback below and the loader's
+    ### feedback re-runs servo amplitudes[2] to it. Index 2 (holding) only. Nothing is persisted: the stabilizer is
+    ### rebuilt from the stored value every run. Precedent: AtomLoadingOptimizer_load_until_atom_master_satellite.py.
+    self.stabilizer_FORT.set_points[2] = self.set_point_FORT_APD_holding
+
+    ### overwritten below but initialized here so they are always initialized
+    # self.SPCM0_RO1 = 0
+    # self.SPCM0_RO2 = 0
+    # self.SPCM1_RO1 = 0
+    # self.SPCM1_RO2 = 0
+    # SPCM0_SinglePhoton = 0
+    # SPCM1_SinglePhoton = 0
+
+    self.n_feedback_per_iteration = 2
+    self.n_atom_loaded_per_iteration = 0
+
+    max_clicks = 2  ### maximum number of clicks that will be time tagged in each gate window.
+    ### Have to change SPCM0_SinglePhoton_tStamps in BaseExperiment accordingly.
+
+    if self.enable_laser_feedback:
+        delay(0.1 * ms)  ### necessary to avoid underflow
+        ### todo: set cooling_DP frequency to MOT loading in the stabilizer.
+        ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+        run_feedback_and_record_FORT_MM_power(self)
+        delay(1 * ms)
+
+    ### NEW: holding-level FORT APD readings, once per scan point, right after the feedback set amplitudes[2]:
+    ### (a) FORT at the holding amplitude, (b) FORT RF switch off (APD dark reading). 200 averages each, the loop of
+    ### record_FORT_APD_power (k10cr1_functions.py), 1 ms settling before each. A ratio of holding readings is an
+    ### optical-power ratio only after subtracting the dark reading. Both readings see the state the feedback left
+    ### (MOT beams on: laser_stabilizer leaves the MOT AOMs on), so their difference is the FORT-only signal.
+    ### Then the FORT goes back to that state: on, at the loading amplitude (laser_stabilizer.run + record_power).
+    if self.enable_laser_feedback:
+        APD_buf = np.array([0.0] * 8)
+        holding_APD_V = 0.0
+        holding_APD_dark_V = 0.0
+        APD_avgs = 200
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        self.dds_FORT.sw.on()
+        delay(1 * ms)
+        for i in range(APD_avgs):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            holding_APD_V += APD_buf[6]
+        holding_APD_V /= APD_avgs
+
+        self.dds_FORT.sw.off()
+        delay(1 * ms)
+        for i in range(APD_avgs):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            holding_APD_dark_V += APD_buf[6]
+        holding_APD_dark_V /= APD_avgs
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)
+        self.dds_FORT.sw.on()
+        delay(0.1 * ms)
+
+        self.append_to_dataset('holding_set_point_V', self.stabilizer_FORT.set_points[2])
+        self.append_to_dataset('holding_APD_V', holding_APD_V)
+        self.append_to_dataset('holding_APD_dark_V', holding_APD_dark_V)
+        self.append_to_dataset('holding_amplitude', self.stabilizer_FORT.amplitudes[2])
+        self.core.break_realtime()
+        delay(1 * ms)
+
+    ### NEW: only the dark blow-away is recorded and played; Stage A never removes F=2 atoms
+    record_chopped_blow_away_dark(self)
+    record_CW_optical_pumping(self)
+
+    ba_dark_dma_handle = self.core_dma.get_handle("chopped_blow_away_dark")  ### NEW
+    CW_OP_handle = self.core_dma.get_handle("CW_optical_pumping")
+
+    self.core.break_realtime()
+
+    delay(1 * ms)
+
+    ### NEW: both qubit DDSes in PHASE_MODE_CONTINUOUS (parity_11 precedent): the mode persists across the kernels of
+    ### a run by attribute writeback. The sets below also pass it explicitly.
+    self.dds_microwaves.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_MW_RF.set_phase_mode(PHASE_MODE_CONTINUOUS)
+
+    self.dds_microwaves.sw.on()  ### turns on the DDS not the switches.
+    self.dds_MW_RF.sw.off()  ### turn off RF
+
+    delay(1 * ms)
+
+    ### NEW: slot lengths and the dark time, computed once. pi/2 = 0.5 * t_MW_RF_pi_pulse (t_MW_RF_pulse is not
+    ### read). T_mu is rounded like delay() rounds (seconds_to_mu floors: 2 ms -> 1999999 mu).
+    t_half_pi = 0.5 * self.t_MW_RF_pi_pulse
+    T_mu = int64(self.t_delay_between_shots / self.core.ref_period + 0.5)  ### rounded, all in int64
+    dark_time_s = self.core.mu_to_seconds(T_mu)
+
+    self.measurement = 0  # advances in end_measurement
+
+    while self.measurement < self.n_measurements:
+
+        self.ttl_exc0_switch.on()  # turns off the excitation
+
+        # load_MOT_and_FORT_until_atom(self)
+        # load_MOT_and_FORT_until_atom_recycle(self)
+        if self.advance_if_atom_in_first_shot:
+            ### Keep a measurement only once the FIRST SHOT really saw an atom.
+            ### Safe to retry because first_shot writes NO datasets -- every
+            ### append happens in end_measurement -- so a rejected attempt
+            ### leaves no trace in any histogram or h5.
+            atom_confirmed = False
+            confirm_tries = 0
+            while (not atom_confirmed
+                   and confirm_tries < self.max_loading_rounds):
+                confirm_tries += 1
+
+                load_until_atom_smooth_FORT_recycle(self)
+                delay(10 * us)
+
+                first_shot(self)
+
+                ### counts/s on BOTH sides: AllSPCMs_RO1 is raw counts over
+                ### t_SPCM_first_shot and the threshold is a rate.
+                if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                        > self.single_atom_threshold):
+                    atom_confirmed = True
+                else:
+                    ### The loader's already-loaded pre-check reads AllSPCMs_RO2.
+                    ### The shot above just proved the trap empty, so a stale value
+                    ### would make the loader return without loading and this loop
+                    ### would spin. Only on a retry: clearing it before attempt 1
+                    ### would defeat the recycle path and force a full MOT load
+                    ### every measurement.
+                    self.AllSPCMs_RO2 = 0
+                    ### the rejected attempt's host RPCs advanced the wall clock
+                    ### while the timeline cursor stood still
+                    self.core.break_realtime()
+
+            ### Loading probability is 1 / mean(this series): the confirm loop
+            ### makes n_atom_loaded_per_iteration count loads across attempts
+            ### rather than measurements, so this is where that goes.
+            self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+            self.core.break_realtime()
+
+        else:
+            load_until_atom_smooth_FORT_recycle(self)
+            delay(10 * us)
+
+            first_shot(self)
+
+        delay(1 * ms)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        ### first_shot doesn't turn off the fiber AOMs. thus, PR was actually being done with all 6 beams!!!! :(
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        delay(0.1 * ms)
+        if not self.PGC_and_RO_with_on_chip_beams:
+            self.dds_AOM_A5.sw.off()
+            self.dds_AOM_A6.sw.off()
+
+        ############################
+        # optical pumping phase - pumps atoms into F=1,m_F=0
+        ############################
+        # ### With chopped pumping:
+        # if self.t_pumping > 0.0:
+        #     chopped_optical_pumping(self)
+        #     delay(1 * ms)
+
+        ### with cw pumping:
+        if self.t_pumping > 0.0:
+            delay(10 * us)
+            # CW_optical_pumping_node2(self)
+            self.core_dma.playback_handle(CW_OP_handle)
+            delay(10 * us)
+
+        # ### Changing the bias field
+        # self.zotino0.set_dac([self.AZ_bottom_volts_microwave, -self.AZ_bottom_volts_microwave,
+        #                       self.AX_volts_microwave, self.AY_volts_microwave],
+        #                      channels=self.coil_channels)
+        # delay(1 * ms)
+
+        ############################ microwave phase to transfer population from F=1,mF=0 to F=2,mF=1
+        ### Stage A: the DDS set and the MW01 slot stay, the switch is never opened
+        self.dds_microwaves.set(frequency=self.f_microwaves_01_dds, amplitude=dB_to_V(self.p_microwaves))
+        delay(5 * us)
+
+        t_hold_entry = now_mu()  ### NEW: holding entry = this FORT set call (holding_entry_mu_of_row)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        # FORT_ramp2_smoothstep(self, direction="down")
+        delay(2 * us)
+
+        delay(self.t_microwave_01_pulse)  ### NEW: MW01 slot without the pulse (t_microwave_01_pulse > 0 asserted)
+
+        ############################################### Ramsey-timed survival slots   ### NEW: no switch opened below
+        ####### First MW+RF pi/2 slot
+        ### NEW: no t_MW_RF_pulse guard (t_MW_RF_pi_pulse > 0 asserted); explicit POW 0 and CONTINUOUS mode
+        self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                phase=0.0, phase_mode=PHASE_MODE_CONTINUOUS)
+        delay(2 * us)
+
+        delay(t_half_pi)  ### NEW: pi/2 slot = 0.5 * t_MW_RF_pi_pulse
+
+        t_end = now_mu()  ### NEW: end of the first slot; the dark time is anchored to it
+
+        ### NEW: dark time T. The final-pulse phase write (POW 0) of the Ramsey-timed control is kept, so the
+        ### timeline is the one of holding_Ramsey_echo_MWRFm11_experiment's shot_type 2 to the ns.
+        delay(2 * us)
+        self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                phase=0.0, phase_mode=PHASE_MODE_CONTINUOUS)
+        at_mu(t_end + T_mu)
+
+        ####### Second MW+RF pi/2 slot
+        delay(t_half_pi)
+
+        t_hold_exit = now_mu()  ### NEW: holding exit = this FORT set call
+        # FORT_ramp2_smoothstep(self, direction="up")
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+        delay(2 * us)
+
+        ############################ blow-away phase - push out atoms in F=2 only
+        ### NEW: the DARK blow-away (same timeline, light off), so retention = survival
+        if self.t_blowaway > 0.0:
+            self.core_dma.playback_handle(ba_dark_dma_handle)
+
+        delay(0.1 * ms)
+
+        second_shot(self)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+        self.dds_AOM_A6.sw.off()
+
+        end_measurement(self)
+
+        ### NEW: per-shot records, under end_measurement's guard for AllSPCMs_RO1/RO2, so row i of each matches
+        ### row i of AllSPCMs_RO1/RO2 (after the seeds)
+        if not self.in_health_check:
+            self.append_to_dataset('holding_shot_type_of_row', 2)
+            self.append_to_dataset('holding_phase_turns_of_row', 0.0)
+            self.append_to_dataset('holding_dark_time_of_row', dark_time_s)
+            self.append_to_dataset('holding_exposure_of_row', self.core.mu_to_seconds(t_hold_exit - t_hold_entry))
+            self.append_to_dataset('holding_entry_mu_of_row', t_hold_entry)
+            self.core.break_realtime()
+        # delay(6 * ms)  ### hopefully to avoid underflow.
+        # self.append_to_dataset('SPCM0_SinglePhoton', SPCM0_SinglePhoton)
+        # self.append_to_dataset('SPCM1_SinglePhoton', SPCM1_SinglePhoton)
+        delay(1 * ms)
+
+    self.core.break_realtime()
+    # self.dds_FORT.sw.off()
+    delay(1 * ms)
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.dds_microwaves.sw.off()
+
+@kernel
+def holding_Ramsey_echo_MWRFm11_experiment(self):
+    """
+    Stage B of the Node1 holding-power study: interleaved MW+RF Ramsey and Hahn echo with a final-pulse phase scan,
+    plus matched survival controls, at the HOLDING FORT set point set_point_FORT_APD_holding.
+
+    Built from microwave_Ramsey_MWRFm11_experiment: same order, same comments where unchanged, every difference
+    marked ###. Qubit: F=1,mF=-1 <-> F=2,mF=+1, driven by MW (dds_microwaves, gated by ttl_microwave_switch; off()
+    lets the MW through) + RF (dds_MW_RF, gated by dds_MW_RF.sw).
+
+    1- loads an atom; first shot at the science set point (amplitudes[1])                            (unchanged)
+    2- OP DMA "CW_optical_pumping": PGC->OP coil switch (Zotino LDAC), delay(t_OP_coil_relax_time) at the
+       SCIENCE set point, D1 pumping into F=1,mF=0                                                     (unchanged)
+    3- holding entry: dds_FORT.set(amplitudes[2]), the existing abrupt step (no ramp, not moved)      (unchanged)
+    4- MW pi pulse F=1,mF=0 -> F=2,mF=1 (t_microwave_01_pulse)                                       (unchanged)
+    5- Ramsey: pi/2(POW 0) - T - pi/2(POW phi)
+       echo:   pi/2(POW 0) - T/2 - pi(POW 0.25 turn) - T/2 - pi/2(POW phi)
+    6- holding exit: dds_FORT.set(amplitudes[1]); blow away F=2 (dark twin for controls); 0.1 ms; second shot
+       (state-insensitive); end_measurement. Retention = population in F=1 (|1,-1>) among survivors, times survival.
+
+    Timeline from holding entry (programmed):
+        dds_FORT.set(amplitudes[2]) (~1.26 us SPI, IO_UPDATE ~1.25 us after the call), 2 us
+        MW01: ttl_microwave_switch low for t_microwave_01_pulse
+        dds_microwaves.set(f_microwaves_m11_dds, POW 0, CONTINUOUS) (~1.26 us), 2 us
+        pi/2: MW + RF switches open together for 0.5 * t_MW_RF_pi_pulse
+        Ramsey: dark T_mu from the pulse-1 switch-off edges to the final switch-on edges (at_mu anchored)
+        echo:   dark T_half_mu, pi (t_MW_RF_pi_pulse), dark T_half_mu, each anchored with at_mu from the
+                preceding switch-off edges
+        pi/2: 0.5 * t_MW_RF_pi_pulse, then holding exit dds_FORT.set(amplitudes[1])
+    Every phase write sits in a dark interval: t_end = now_mu() at the preceding switch-off, delay(2 us), the set()
+    (~1.26 us), then at_mu(t_end + interval); for T >= 10 us it always ends before the anchor (never rewinds).
+    The coil wait (t_OP_coil_relax_time, from the OP LDAC) ends before the D1 pumping, i.e. entirely at the science
+    set point, before holding entry.
+
+    Shot cycle: k = measurement % 20 at the top of each loop iteration, blk = k // 5, pos = k % 5.
+        k          0  1  2  3  4 |  5  6  7  8  9 | 10 11 12 13 14 | 15 16 17 18 19
+        sequence   R  E  R  E  C |  R  E  R  E  C |  R  E  R  E  C |  R  E  R  E  C
+        shot_type  0  1  0  1  2 |  0  1  0  1  3 |  0  1  0  1  2 |  0  1  0  1  3
+        j          0  0  1  1  - |  2  2  3  3  - |  4  4  5  5  - |  6  6  7  7  -
+    R = Ramsey (0), E = echo (1), C = survival control: Ramsey-timed (2) in blocks 0 and 2, echo-timed (3) in
+    blocks 1 and 3. Final-pulse phase_turns = j * 0.125 (0..315 deg in 45 deg steps); controls 0.0. Per 20 shots:
+    Ramsey and echo at each of the 8 phases once, 2 Ramsey-timed and 2 echo-timed controls.
+
+    Conventions:
+        T = t_delay_between_shots (s, GVS scan_variable1): TOTAL dark time, pulse durations excluded.
+        T_mu = round(T / ref_period), as delay() rounds; T_half_mu = T_mu // 2. Ramsey dark time = T_mu; echo dark
+        time = 2 * T_half_mu (recorded per shot). Shortest valid T: 10 us (T_half 5 us > the ~3.3 us of a write).
+        pi/2 = 0.5 * t_MW_RF_pi_pulse, pi = t_MW_RF_pi_pulse; t_MW_RF_pulse (stored 0.0) is NOT read.
+        Phases: dds_microwaves POW in TURNS, PHASE_MODE_CONTINUOUS (the accumulator runs on, so a set() at the same
+        FTW is an exact phase step). Pulse 1 POW 0, echo pi POW 0.25 turn (fixed), final pi/2 POW phase_turns.
+        dds_MW_RF is never re-set here (only by Base initialize_hardware, per scan point), so its phase runs free
+        and stays coherent between the pulses. Two-photon phase sign: not calibrated here (run sheet).
+    Controls: the IDENTICAL timeline (every DDS set and phase write, every delay, the pi slot when echo-timed), but
+    ttl_microwave_switch and dds_MW_RF.sw are never switched (every switch block sits inside `if drive:`, every delay
+    outside), and the dark blow-away DMA "chopped_blow_away_dark" (record_chopped_blow_away_dark) replaces
+    "chopped_blow_away". A control's retention is the survival of the matched Ramsey or echo timeline.
+
+    Holding power: set_point_FORT_APD_holding (FORT APD volts; GVS scan_variable2 or an override) is written into
+    self.stabilizer_FORT.set_points[2] at kernel start BEFORE the feedback (the stabilizer copied the stored value
+    at prepare, aom_feedback.py), so the per-point feedback and the loader's feedback re-runs servo amplitudes[2]
+    to it. Loading [0] and science [1] are never written; nothing is persisted (the stabilizer is rebuilt every run
+    from the stored value, so no restore is needed). One MW+RF drive (f_microwaves_m11_dds) per run.
+
+    Datasets (all seeded in Base.initialize_result_state):
+        per measurement, appended after end_measurement under its in_health_check guard, so row i aligns with row i
+        of AllSPCMs_RO1/RO2 after the seed:
+            holding_shot_type_of_row   (int)   0 Ramsey, 1 echo, 2 control Ramsey-timed, 3 control echo-timed
+            holding_phase_turns_of_row (float) final-pulse POW in turns (0.0 for controls)
+            holding_dark_time_of_row   (float) programmed dark time in s (T_mu, or 2 * T_half_mu when echo-timed)
+            holding_exposure_of_row    (float) holding-entry FORT set call -> holding-exit FORT set call, s
+            holding_entry_mu_of_row    (int)   now_mu() at the holding-entry FORT set call
+        per scan point, after the feedback:
+            holding_set_point_V        (float) stabilizer_FORT.set_points[2], FORT APD V
+            holding_APD_V              (float) FORT APD (200 averages) with the FORT at amplitudes[2]
+            holding_APD_dark_V         (float) FORT APD (200 averages) with the FORT RF switch off
+            holding_amplitude          (float) stabilizer_FORT.amplitudes[2] after the feedback
+
+    Asserted: t_delay_between_shots >= 10 us, t_MW_RF_pi_pulse > 0, t_microwave_01_pulse > 0, t_pumping > 0 (else no
+    OP and no coil switch), t_blowaway >= t_BA_chop_period, enable_laser_feedback (else amplitudes[2] = 0, i.e. the
+    FORT off at holding), set_point_FORT_APD_holding > 0, not blowaway_light_off (the Ramsey and echo shots need the
+    state-selective blow-away), n_measurements % 20 == 0 (whole shot cycles).
+
+    Master-satellite single-node only (Base seeds); not for the standalone stack.
+    """
+
+    ### NEW: guards. A zero pulse time would play nothing silently (the parent skips its pulses when t_MW_RF_pulse
+    ### is 0, the stored value), the holding amplitude only exists after feedback, and the shortest dark interval
+    ### must hold a phase write.
+    assert self.t_delay_between_shots >= 10 * us, "t_delay_between_shots must be >= 10 us"
+    assert self.t_MW_RF_pi_pulse > 0.0, "t_MW_RF_pi_pulse must be > 0 (pi/2 = 0.5 * t_MW_RF_pi_pulse)"
+    assert self.t_microwave_01_pulse > 0.0, "t_microwave_01_pulse must be > 0 (MW01 state preparation)"
+    assert self.t_pumping > 0.0, "t_pumping must be > 0 (else no optical pumping and no OP coil switch)"
+    assert self.t_blowaway >= self.t_BA_chop_period, "t_blowaway must be >= t_BA_chop_period"
+    assert self.enable_laser_feedback, "enable_laser_feedback must be True (else the holding amplitude is 0)"
+    assert self.set_point_FORT_APD_holding > 0.0, "set_point_FORT_APD_holding must be > 0"
+    assert not self.blowaway_light_off, "blowaway_light_off must be False (state-selective blow-away needed)"
+    assert self.n_measurements % 20 == 0, "n_measurements must be a multiple of 20 (whole shot cycles)"
+
+    self.core.reset()
+    delay(1 * ms)
+
+    ### NEW: this scan point's holding set point. The FORT FeedbackChannel copied the STORED set points when the
+    ### stabilizer was built at prepare (aom_feedback.py), so a scanned or overridden set_point_FORT_APD_holding
+    ### never reaches the loop otherwise. Written before the feedback, so the feedback below and the loader's
+    ### feedback re-runs servo amplitudes[2] to it. Index 2 (holding) only. Nothing is persisted: the stabilizer is
+    ### rebuilt from the stored value every run. Precedent: AtomLoadingOptimizer_load_until_atom_master_satellite.py.
+    self.stabilizer_FORT.set_points[2] = self.set_point_FORT_APD_holding
+
+    ### overwritten below but initialized here so they are always initialized
+    # self.SPCM0_RO1 = 0
+    # self.SPCM0_RO2 = 0
+    # self.SPCM1_RO1 = 0
+    # self.SPCM1_RO2 = 0
+    # SPCM0_SinglePhoton = 0
+    # SPCM1_SinglePhoton = 0
+
+    self.n_feedback_per_iteration = 2
+    self.n_atom_loaded_per_iteration = 0
+
+    max_clicks = 2  ### maximum number of clicks that will be time tagged in each gate window.
+    ### Have to change SPCM0_SinglePhoton_tStamps in BaseExperiment accordingly.
+
+    if self.enable_laser_feedback:
+        delay(0.1 * ms)  ### necessary to avoid underflow
+        ### todo: set cooling_DP frequency to MOT loading in the stabilizer.
+        ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+        run_feedback_and_record_FORT_MM_power(self)
+        delay(1 * ms)
+
+    ### NEW: holding-level FORT APD readings, once per scan point, right after the feedback set amplitudes[2]:
+    ### (a) FORT at the holding amplitude, (b) FORT RF switch off (APD dark reading). 200 averages each, the loop of
+    ### record_FORT_APD_power (k10cr1_functions.py), 1 ms settling before each. A ratio of holding readings is an
+    ### optical-power ratio only after subtracting the dark reading. Both readings see the state the feedback left
+    ### (MOT beams on: laser_stabilizer leaves the MOT AOMs on), so their difference is the FORT-only signal.
+    ### Then the FORT goes back to that state: on, at the loading amplitude (laser_stabilizer.run + record_power).
+    if self.enable_laser_feedback:
+        APD_buf = np.array([0.0] * 8)
+        holding_APD_V = 0.0
+        holding_APD_dark_V = 0.0
+        APD_avgs = 200
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        self.dds_FORT.sw.on()
+        delay(1 * ms)
+        for i in range(APD_avgs):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            holding_APD_V += APD_buf[6]
+        holding_APD_V /= APD_avgs
+
+        self.dds_FORT.sw.off()
+        delay(1 * ms)
+        for i in range(APD_avgs):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            holding_APD_dark_V += APD_buf[6]
+        holding_APD_dark_V /= APD_avgs
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)
+        self.dds_FORT.sw.on()
+        delay(0.1 * ms)
+
+        self.append_to_dataset('holding_set_point_V', self.stabilizer_FORT.set_points[2])
+        self.append_to_dataset('holding_APD_V', holding_APD_V)
+        self.append_to_dataset('holding_APD_dark_V', holding_APD_dark_V)
+        self.append_to_dataset('holding_amplitude', self.stabilizer_FORT.amplitudes[2])
+        self.core.break_realtime()
+        delay(1 * ms)
+
+    record_chopped_blow_away(self)
+    record_chopped_blow_away_dark(self)  ### NEW: the dark twin, played by the survival controls
+    record_CW_optical_pumping(self)
+
+    ba_dma_handle = self.core_dma.get_handle("chopped_blow_away")
+    ba_dark_dma_handle = self.core_dma.get_handle("chopped_blow_away_dark")  ### NEW
+    CW_OP_handle = self.core_dma.get_handle("CW_optical_pumping")
+
+    self.core.break_realtime()
+
+    delay(1 * ms)
+
+    ### NEW: both qubit DDSes in PHASE_MODE_CONTINUOUS (parity_11 precedent): the mode persists across the kernels of
+    ### a run by attribute writeback. The phase-carrying sets below also pass it explicitly.
+    self.dds_microwaves.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_MW_RF.set_phase_mode(PHASE_MODE_CONTINUOUS)
+
+    self.dds_microwaves.sw.on()  ### turns on the DDS not the switches.
+    self.dds_MW_RF.sw.off()  ### turn off RF
+
+    delay(1 * ms)
+
+    ### NEW: pulse lengths and dark times, computed once. pi/2 = 0.5 * t_MW_RF_pi_pulse, pi = t_MW_RF_pi_pulse
+    ### (t_MW_RF_pulse is not read). T_mu is rounded like delay() rounds (seconds_to_mu floors: 2 ms -> 1999999 mu).
+    t_half_pi = 0.5 * self.t_MW_RF_pi_pulse
+    t_pi = self.t_MW_RF_pi_pulse
+    T_mu = int64(self.t_delay_between_shots / self.core.ref_period + 0.5)  ### rounded, all in int64
+    T_half_mu = T_mu // 2
+    dark_time_Ramsey_s = self.core.mu_to_seconds(T_mu)
+    dark_time_echo_s = self.core.mu_to_seconds(2 * T_half_mu)
+
+    self.measurement = 0  # advances in end_measurement
+
+    while self.measurement < self.n_measurements:
+
+        ### NEW: shot cycle of 20 (see the docstring table). measurement only advances in end_measurement.
+        k = self.measurement % 20
+        blk = k // 5
+        pos = k % 5
+        drive = pos != 4
+        if drive:
+            echo = pos % 2 == 1
+            phase_turns = (2 * blk + pos // 2) * 0.125
+            if echo:
+                shot_type = 1
+            else:
+                shot_type = 0
+        else:
+            echo = blk % 2 == 1
+            phase_turns = 0.0
+            if echo:
+                shot_type = 3
+            else:
+                shot_type = 2
+        if echo:
+            dark_time_s = dark_time_echo_s
+        else:
+            dark_time_s = dark_time_Ramsey_s
+
+        self.ttl_exc0_switch.on()  # turns off the excitation
+
+        # load_MOT_and_FORT_until_atom(self)
+        # load_MOT_and_FORT_until_atom_recycle(self)
+        if self.advance_if_atom_in_first_shot:
+            ### Keep a measurement only once the FIRST SHOT really saw an atom.
+            ### Safe to retry because first_shot writes NO datasets -- every
+            ### append happens in end_measurement -- so a rejected attempt
+            ### leaves no trace in any histogram or h5.
+            atom_confirmed = False
+            confirm_tries = 0
+            while (not atom_confirmed
+                   and confirm_tries < self.max_loading_rounds):
+                confirm_tries += 1
+
+                load_until_atom_smooth_FORT_recycle(self)
+                delay(10 * us)
+
+                first_shot(self)
+
+                ### counts/s on BOTH sides: AllSPCMs_RO1 is raw counts over
+                ### t_SPCM_first_shot and the threshold is a rate.
+                if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                        > self.single_atom_threshold):
+                    atom_confirmed = True
+                else:
+                    ### The loader's already-loaded pre-check reads AllSPCMs_RO2.
+                    ### The shot above just proved the trap empty, so a stale value
+                    ### would make the loader return without loading and this loop
+                    ### would spin. Only on a retry: clearing it before attempt 1
+                    ### would defeat the recycle path and force a full MOT load
+                    ### every measurement.
+                    self.AllSPCMs_RO2 = 0
+                    ### the rejected attempt's host RPCs advanced the wall clock
+                    ### while the timeline cursor stood still
+                    self.core.break_realtime()
+
+            ### Loading probability is 1 / mean(this series): the confirm loop
+            ### makes n_atom_loaded_per_iteration count loads across attempts
+            ### rather than measurements, so this is where that goes.
+            self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+            self.core.break_realtime()
+
+        else:
+            load_until_atom_smooth_FORT_recycle(self)
+            delay(10 * us)
+
+            first_shot(self)
+
+        delay(1 * ms)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        ### first_shot doesn't turn off the fiber AOMs. thus, PR was actually being done with all 6 beams!!!! :(
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        delay(0.1 * ms)
+        if not self.PGC_and_RO_with_on_chip_beams:
+            self.dds_AOM_A5.sw.off()
+            self.dds_AOM_A6.sw.off()
+
+        ############################
+        # optical pumping phase - pumps atoms into F=1,m_F=0
+        ############################
+        # ### With chopped pumping:
+        # if self.t_pumping > 0.0:
+        #     chopped_optical_pumping(self)
+        #     delay(1 * ms)
+
+        ### with cw pumping:
+        if self.t_pumping > 0.0:
+            delay(10 * us)
+            # CW_optical_pumping_node2(self)
+            self.core_dma.playback_handle(CW_OP_handle)
+            delay(10 * us)
+
+        # ### Changing the bias field
+        # self.zotino0.set_dac([self.AZ_bottom_volts_microwave, -self.AZ_bottom_volts_microwave,
+        #                       self.AX_volts_microwave, self.AY_volts_microwave],
+        #                      channels=self.coil_channels)
+        # delay(1 * ms)
+
+        ############################ microwave phase to transfer population from F=1,mF=0 to F=2,mF=1
+        self.dds_microwaves.set(frequency=self.f_microwaves_01_dds, amplitude=dB_to_V(self.p_microwaves))
+        delay(5 * us)
+
+        t_hold_entry = now_mu()  ### NEW: holding entry = this FORT set call (holding_entry_mu_of_row)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        # FORT_ramp2_smoothstep(self, direction="down")
+        delay(2 * us)
+
+        ### NEW: t_microwave_01_pulse > 0 is asserted; a control keeps the slot but never opens the switch
+        if drive:
+            self.ttl_microwave_switch.off()
+        delay(self.t_microwave_01_pulse)
+        if drive:
+            self.ttl_microwave_switch.on()
+
+        ############################################### Ramsey / Hahn-echo phase   ### NEW (the parent: Ramsey only)
+        ####### First MW+RF pi/2 pulse
+        ### NEW: no t_MW_RF_pulse guard (t_MW_RF_pi_pulse > 0 asserted); explicit POW 0 and CONTINUOUS mode
+        self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                phase=0.0, phase_mode=PHASE_MODE_CONTINUOUS)
+        delay(2 * us)
+
+        if drive:  ### NEW: controls never switch; every delay stays outside `if drive:`
+            with parallel:
+                self.ttl_microwave_switch.off() ### turn on MW
+                self.dds_MW_RF.sw.on()  ### turn on RF
+
+        delay(t_half_pi)  ### NEW: pi/2 = 0.5 * t_MW_RF_pi_pulse (the parent: t_MW_RF_pulse/2)
+
+        if drive:
+            with parallel:
+                self.ttl_microwave_switch.on() ### turn off MW
+                self.dds_MW_RF.sw.off()  ### turn off RF
+
+        t_end = now_mu()  ### NEW: pulse-1 switch-off edges; every dark interval is anchored with at_mu
+
+        if echo:
+            ####### NEW: Hahn echo, T_half - pi - T_half. The pi (POW 0.25 turn, fixed) in the middle.
+            delay(2 * us)
+            self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                    phase=0.25, phase_mode=PHASE_MODE_CONTINUOUS)
+            at_mu(t_end + T_half_mu)
+
+            if drive:
+                with parallel:
+                    self.ttl_microwave_switch.off()  ### turn on MW
+                    self.dds_MW_RF.sw.on()  ### turn on RF
+
+            delay(t_pi)
+
+            if drive:
+                with parallel:
+                    self.ttl_microwave_switch.on()  ### turn off MW
+                    self.dds_MW_RF.sw.off()  ### turn off RF
+
+            t_end = now_mu()  ### pi switch-off edges
+            delay(2 * us)
+            self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                    phase=phase_turns, phase_mode=PHASE_MODE_CONTINUOUS)
+            at_mu(t_end + T_half_mu)
+        else:
+            ####### NEW: Ramsey dark time T (the parent: delay(self.t_delay_between_shots)), with the phase write
+            delay(2 * us)
+            self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                    phase=phase_turns, phase_mode=PHASE_MODE_CONTINUOUS)
+            at_mu(t_end + T_mu)
+
+        ####### Second (final) MW+RF pi/2 pulse, POW phase_turns
+        if drive:
+            with parallel:
+                self.ttl_microwave_switch.off()  ### turn on MW
+                self.dds_MW_RF.sw.on()  ### turn on RF
+
+        delay(t_half_pi)
+
+        if drive:
+            with parallel:
+                self.ttl_microwave_switch.on()  ### turn off MW
+                self.dds_MW_RF.sw.off()  ### turn off RF
+
+        t_hold_exit = now_mu()  ### NEW: holding exit = this FORT set call
+        # FORT_ramp2_smoothstep(self, direction="up")
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+        delay(2 * us)
+
+        ############################ blow-away phase - push out atoms in F=2 only
+        if self.t_blowaway > 0.0:
+            if drive:
+                self.core_dma.playback_handle(ba_dma_handle)
+            else:
+                self.core_dma.playback_handle(ba_dark_dma_handle)  ### NEW: control: same timeline, light off
+
+        delay(0.1 * ms)
+
+        second_shot(self)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+        self.dds_AOM_A6.sw.off()
+
+        end_measurement(self)
+
+        ### NEW: per-shot records, under end_measurement's guard for AllSPCMs_RO1/RO2, so row i of each matches
+        ### row i of AllSPCMs_RO1/RO2 (after the seeds)
+        if not self.in_health_check:
+            self.append_to_dataset('holding_shot_type_of_row', shot_type)
+            self.append_to_dataset('holding_phase_turns_of_row', phase_turns)
+            self.append_to_dataset('holding_dark_time_of_row', dark_time_s)
+            self.append_to_dataset('holding_exposure_of_row', self.core.mu_to_seconds(t_hold_exit - t_hold_entry))
+            self.append_to_dataset('holding_entry_mu_of_row', t_hold_entry)
+            self.core.break_realtime()
+        # delay(6 * ms)  ### hopefully to avoid underflow.
+        # self.append_to_dataset('SPCM0_SinglePhoton', SPCM0_SinglePhoton)
+        # self.append_to_dataset('SPCM1_SinglePhoton', SPCM1_SinglePhoton)
+        delay(1 * ms)
+
+    self.core.break_realtime()
+    # self.dds_FORT.sw.off()
+    delay(1 * ms)
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.dds_microwaves.sw.off()
+
+@kernel
+def holding_release_recapture_MWRFm11_experiment(self):
+    """
+    Ramsey-entry thermometry for the Node1 holding-power study: release-and-recapture at the HOLDING FORT set point,
+    at the instant R where the first MW+RF pi/2 pulse of holding_Ramsey_echo_MWRFm11_experiment (Stage B) switches
+    on, after the entire Stage B preparation. Recapture versus the release time t_FORT_drop measures the motional
+    (mostly kinetic) energy distribution the Ramsey starts from. No MW+RF pulse is played.
+
+    A copy of holding_survival_MWRFm11_experiment (Stage A): same order, same comments where unchanged (Stage A's own
+    differences from microwave_Ramsey_MWRFm11_experiment stay marked ### NEW), every difference from Stage A marked
+    ### RELEASE:
+      a) the MW01 pi IS played (ttl_microwave_switch off, delay(t_microwave_01_pulse), on: the parent's block), so the
+         atom is released in F=2,mF=+1, the internal state of the Stage B Ramsey and echo shots at R. Stage A keeps
+         the slot with the switch closed (F=1,mF=0).
+      b) at R, right after the m11 DDS write + 2 us (where Stage B opens the MW and RF switches), the existing release
+         idiom: if t_FORT_drop > 0: dds_FORT.sw.off(); delay(t_FORT_drop); dds_FORT.sw.on(). Only the FORT RF switch
+         moves: the DDS keeps amplitudes[2], so the trap is released from and comes back at the HOLDING depth.
+         t_FORT_drop = 0 plays no event: the matched zero-release reference (Stage A's timeline plus the MW01 pi).
+      c) everything after R (both pi/2 slots with the dark T between them, the holding exit, the dark blow-away, the
+         second shot) is Stage A's, shifted by t_FORT_drop.
+      d) assert t_FORT_drop >= 0.
+
+    1- loads an atom; first shot at the science set point (amplitudes[1]), the herald                (unchanged)
+       then recooling_after_first_shot if t_recooling_after_first_shot > 0                           (unchanged)
+    2- OP DMA "CW_optical_pumping": PGC->OP coil switch (Zotino LDAC), delay(t_OP_coil_relax_time) at the
+       SCIENCE set point, D1 pumping into F=1,mF=0                                                     (unchanged)
+    3- holding entry: dds_FORT.set(amplitudes[2]), the existing abrupt step (no ramp, not moved)      (unchanged)
+    4- MW01 pi F=1,mF=0 -> F=2,mF=+1                                                                 ### RELEASE
+    5- release at R for t_FORT_drop, recapture at the holding depth                                   ### RELEASE
+    6- pi/2 slot, dark T, pi/2 slot: the post-recapture hold at holding, no MW/RF switch opened       (shifted)
+    7- holding exit: dds_FORT.set(amplitudes[1]); dark blow-away; 0.1 ms; second shot; end_measurement (shifted)
+
+    Timeline from the holding-entry call E (programmed; the numbers are for t_microwave_01_pulse = 14.7 us):
+        E                  dds_FORT.set(amplitudes[2]): ~1.26 us SPI, IO_UPDATE (= the holding step) at E + 1.248 us
+        E + 3.256 us       MW01 pi: ttl_microwave_switch.off() for t_microwave_01_pulse, then .on()
+                           dds_microwaves.set(f_microwaves_m11_dds, POW 0, CONTINUOUS) (~1.25 us), 2 us
+        R                  = E + 6.508 us + t_microwave_01_pulse = the holding step + 5.260 us + t_microwave_01_pulse
+                             (19.96 us after the step at 14.7 us); dds_FORT.sw.off(), the release (t_FORT_drop > 0)
+        R + t_FORT_drop    dds_FORT.sw.on(), the recapture at the holding amplitude (t_FORT_drop > 0)
+        then               pi/2 slot 0.5 * t_MW_RF_pi_pulse; dark T, anchored with at_mu from the end of that slot, with
+                           the final-pulse phase write (POW 0) inside; pi/2 slot; no MW/RF switch
+        holding exit       dds_FORT.set(amplitudes[1]) (the abrupt return to science), the dark blow-away DMA
+    So holding_exposure_of_row = T + t_microwave_01_pulse + t_MW_RF_pi_pulse + 6.508 us + t_FORT_drop, i.e.
+    T + 291.008 us + t_FORT_drop at t_microwave_01_pulse 14.7 us and t_MW_RF_pi_pulse 269.8 us. It includes the
+    release, when the FORT is off. The drop-to-release delay is 5.260 us + t_microwave_01_pulse: a scan of
+    t_microwave_01_pulse moves it but also changes the MW01 pulse area (the readout does not see the internal state).
+
+    Readout, state-insensitive: the dark blow-away DMA "chopped_blow_away_dark" (record_chopped_blow_away_dark: same
+    coils, chops and timing, light off) replaces "chopped_blow_away", and the second shot is cooling + repump. So
+    retention = recapture x survival, whatever the hyperfine state; an atom missing in the second shot is lost.
+
+    Knobs: t_FORT_drop (s, GVS scan_variable1; the existing ExperimentVariable t_FORT_drop_Node1, stored 0.0): the
+    release time. T = t_delay_between_shots >= 10 us: the post-recapture hold at holding. Holding power:
+    set_point_FORT_APD_holding, written into self.stabilizer_FORT.set_points[2] at kernel start BEFORE the feedback
+    (the stabilizer copied the stored value at prepare, aom_feedback.py), as in Stage A. Nothing is persisted.
+
+    Datasets: Stage A's, all seeded in Base.initialize_result_state; nothing new is appended. Per measurement, after
+    end_measurement under its in_health_check guard (row i aligns with row i of AllSPCMs_RO1/RO2 after the seed):
+        holding_shot_type_of_row   (int)   always 2 (Ramsey-timed, no MW+RF pulse, state-insensitive readout, as in
+                                           Stage A; the run's experiment_function tells this kernel from Stage A)
+        holding_phase_turns_of_row (float) always 0.0
+        holding_dark_time_of_row   (float) T_mu in s
+        holding_exposure_of_row    (float) holding-entry FORT set call -> holding-exit FORT set call, s (with the
+                                           release)
+        holding_entry_mu_of_row    (int)   now_mu() at the holding-entry FORT set call
+    per scan point, after the feedback: holding_set_point_V, holding_APD_V, holding_APD_dark_V, holding_amplitude.
+    t_FORT_drop itself is not appended (no seeded per-shot dataset fits it): the executed release is
+    holding_exposure_of_row - holding_dark_time_of_row - (t_microwave_01_pulse + t_MW_RF_pi_pulse + 6.508 us), and
+    the GVS scan sequence gives it per point.
+
+    Asserted: Stage A's asserts (t_delay_between_shots >= 10 us, t_MW_RF_pi_pulse > 0, t_microwave_01_pulse > 0,
+    t_pumping > 0, t_blowaway >= t_BA_chop_period, enable_laser_feedback, set_point_FORT_APD_holding > 0) and
+    t_FORT_drop >= 0 (s: 1e-05 is 10 us). t_MW_RF_pulse is NOT read.
+
+    Master-satellite single-node only (Base seeds); not for the standalone stack.
+    """
+
+    ### NEW: guards. The matched timeline needs nonzero slots (a zero pulse time would shorten it silently), the
+    ### holding amplitude only exists after feedback, and the shortest dark interval must hold a phase write.
+    assert self.t_delay_between_shots >= 10 * us, "t_delay_between_shots must be >= 10 us"
+    assert self.t_MW_RF_pi_pulse > 0.0, "t_MW_RF_pi_pulse must be > 0 (it sets the pi/2 slots)"
+    assert self.t_microwave_01_pulse > 0.0, "t_microwave_01_pulse must be > 0 (it sets the MW01 slot)"
+    assert self.t_pumping > 0.0, "t_pumping must be > 0 (else no optical pumping and no OP coil switch)"
+    assert self.t_blowaway >= self.t_BA_chop_period, "t_blowaway must be >= t_BA_chop_period"
+    assert self.enable_laser_feedback, "enable_laser_feedback must be True (else the holding amplitude is 0)"
+    assert self.set_point_FORT_APD_holding > 0.0, "set_point_FORT_APD_holding must be > 0"
+    assert self.t_FORT_drop >= 0.0 and self.t_FORT_drop <= 200 * us, "t_FORT_drop must be 0-200 us (in s)"  ### RELEASE
+
+    self.core.reset()
+    delay(1 * ms)
+
+    ### NEW: this scan point's holding set point. The FORT FeedbackChannel copied the STORED set points when the
+    ### stabilizer was built at prepare (aom_feedback.py), so a scanned or overridden set_point_FORT_APD_holding
+    ### never reaches the loop otherwise. Written before the feedback, so the feedback below and the loader's
+    ### feedback re-runs servo amplitudes[2] to it. Index 2 (holding) only. Nothing is persisted: the stabilizer is
+    ### rebuilt from the stored value every run. Precedent: AtomLoadingOptimizer_load_until_atom_master_satellite.py.
+    self.stabilizer_FORT.set_points[2] = self.set_point_FORT_APD_holding
+
+    ### overwritten below but initialized here so they are always initialized
+    # self.SPCM0_RO1 = 0
+    # self.SPCM0_RO2 = 0
+    # self.SPCM1_RO1 = 0
+    # self.SPCM1_RO2 = 0
+    # SPCM0_SinglePhoton = 0
+    # SPCM1_SinglePhoton = 0
+
+    self.n_feedback_per_iteration = 2
+    self.n_atom_loaded_per_iteration = 0
+
+    max_clicks = 2  ### maximum number of clicks that will be time tagged in each gate window.
+    ### Have to change SPCM0_SinglePhoton_tStamps in BaseExperiment accordingly.
+
+    if self.enable_laser_feedback:
+        delay(0.1 * ms)  ### necessary to avoid underflow
+        ### todo: set cooling_DP frequency to MOT loading in the stabilizer.
+        ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+        run_feedback_and_record_FORT_MM_power(self)
+        delay(1 * ms)
+
+    ### NEW: holding-level FORT APD readings, once per scan point, right after the feedback set amplitudes[2]:
+    ### (a) FORT at the holding amplitude, (b) FORT RF switch off (APD dark reading). 200 averages each, the loop of
+    ### record_FORT_APD_power (k10cr1_functions.py), 1 ms settling before each. A ratio of holding readings is an
+    ### optical-power ratio only after subtracting the dark reading. Both readings see the state the feedback left
+    ### (MOT beams on: laser_stabilizer leaves the MOT AOMs on), so their difference is the FORT-only signal.
+    ### Then the FORT goes back to that state: on, at the loading amplitude (laser_stabilizer.run + record_power).
+    if self.enable_laser_feedback:
+        APD_buf = np.array([0.0] * 8)
+        holding_APD_V = 0.0
+        holding_APD_dark_V = 0.0
+        APD_avgs = 200
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        self.dds_FORT.sw.on()
+        delay(1 * ms)
+        for i in range(APD_avgs):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            holding_APD_V += APD_buf[6]
+        holding_APD_V /= APD_avgs
+
+        self.dds_FORT.sw.off()
+        delay(1 * ms)
+        for i in range(APD_avgs):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            holding_APD_dark_V += APD_buf[6]
+        holding_APD_dark_V /= APD_avgs
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)
+        self.dds_FORT.sw.on()
+        delay(0.1 * ms)
+
+        self.append_to_dataset('holding_set_point_V', self.stabilizer_FORT.set_points[2])
+        self.append_to_dataset('holding_APD_V', holding_APD_V)
+        self.append_to_dataset('holding_APD_dark_V', holding_APD_dark_V)
+        self.append_to_dataset('holding_amplitude', self.stabilizer_FORT.amplitudes[2])
+        self.core.break_realtime()
+        delay(1 * ms)
+
+    ### NEW: only the dark blow-away is recorded and played; Stage A never removes F=2 atoms
+    record_chopped_blow_away_dark(self)
+    record_CW_optical_pumping(self)
+
+    ba_dark_dma_handle = self.core_dma.get_handle("chopped_blow_away_dark")  ### NEW
+    CW_OP_handle = self.core_dma.get_handle("CW_optical_pumping")
+
+    self.core.break_realtime()
+
+    delay(1 * ms)
+
+    ### NEW: both qubit DDSes in PHASE_MODE_CONTINUOUS (parity_11 precedent): the mode persists across the kernels of
+    ### a run by attribute writeback. The sets below also pass it explicitly.
+    self.dds_microwaves.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_MW_RF.set_phase_mode(PHASE_MODE_CONTINUOUS)
+
+    self.dds_microwaves.sw.on()  ### turns on the DDS not the switches.
+    self.dds_MW_RF.sw.off()  ### turn off RF
+
+    delay(1 * ms)
+
+    ### NEW: slot lengths and the dark time, computed once. pi/2 = 0.5 * t_MW_RF_pi_pulse (t_MW_RF_pulse is not
+    ### read). T_mu is rounded like delay() rounds (seconds_to_mu floors: 2 ms -> 1999999 mu).
+    t_half_pi = 0.5 * self.t_MW_RF_pi_pulse
+    T_mu = int64(self.t_delay_between_shots / self.core.ref_period + 0.5)  ### rounded, all in int64
+    dark_time_s = self.core.mu_to_seconds(T_mu)
+
+    self.measurement = 0  # advances in end_measurement
+
+    while self.measurement < self.n_measurements:
+
+        self.ttl_exc0_switch.on()  # turns off the excitation
+
+        # load_MOT_and_FORT_until_atom(self)
+        # load_MOT_and_FORT_until_atom_recycle(self)
+        if self.advance_if_atom_in_first_shot:
+            ### Keep a measurement only once the FIRST SHOT really saw an atom.
+            ### Safe to retry because first_shot writes NO datasets -- every
+            ### append happens in end_measurement -- so a rejected attempt
+            ### leaves no trace in any histogram or h5.
+            atom_confirmed = False
+            confirm_tries = 0
+            while (not atom_confirmed
+                   and confirm_tries < self.max_loading_rounds):
+                confirm_tries += 1
+
+                load_until_atom_smooth_FORT_recycle(self)
+                delay(10 * us)
+
+                first_shot(self)
+
+                ### counts/s on BOTH sides: AllSPCMs_RO1 is raw counts over
+                ### t_SPCM_first_shot and the threshold is a rate.
+                if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                        > self.single_atom_threshold):
+                    atom_confirmed = True
+                else:
+                    ### The loader's already-loaded pre-check reads AllSPCMs_RO2.
+                    ### The shot above just proved the trap empty, so a stale value
+                    ### would make the loader return without loading and this loop
+                    ### would spin. Only on a retry: clearing it before attempt 1
+                    ### would defeat the recycle path and force a full MOT load
+                    ### every measurement.
+                    self.AllSPCMs_RO2 = 0
+                    ### the rejected attempt's host RPCs advanced the wall clock
+                    ### while the timeline cursor stood still
+                    self.core.break_realtime()
+
+            ### Loading probability is 1 / mean(this series): the confirm loop
+            ### makes n_atom_loaded_per_iteration count loads across attempts
+            ### rather than measurements, so this is where that goes.
+            self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+            self.core.break_realtime()
+
+        else:
+            load_until_atom_smooth_FORT_recycle(self)
+            delay(10 * us)
+
+            first_shot(self)
+
+        delay(1 * ms)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        ### first_shot doesn't turn off the fiber AOMs. thus, PR was actually being done with all 6 beams!!!! :(
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        delay(0.1 * ms)
+        if not self.PGC_and_RO_with_on_chip_beams:
+            self.dds_AOM_A5.sw.off()
+            self.dds_AOM_A6.sw.off()
+
+        ############################
+        # optical pumping phase - pumps atoms into F=1,m_F=0
+        ############################
+        # ### With chopped pumping:
+        # if self.t_pumping > 0.0:
+        #     chopped_optical_pumping(self)
+        #     delay(1 * ms)
+
+        ### with cw pumping:
+        if self.t_pumping > 0.0:
+            delay(10 * us)
+            # CW_optical_pumping_node2(self)
+            self.core_dma.playback_handle(CW_OP_handle)
+            delay(10 * us)
+
+        # ### Changing the bias field
+        # self.zotino0.set_dac([self.AZ_bottom_volts_microwave, -self.AZ_bottom_volts_microwave,
+        #                       self.AX_volts_microwave, self.AY_volts_microwave],
+        #                      channels=self.coil_channels)
+        # delay(1 * ms)
+
+        ############################ microwave phase to transfer population from F=1,mF=0 to F=2,mF=1
+        ### RELEASE: the MW01 pi is played, as in the Stage B Ramsey and echo shots (Stage A: the slot only)
+        self.dds_microwaves.set(frequency=self.f_microwaves_01_dds, amplitude=dB_to_V(self.p_microwaves))
+        delay(5 * us)
+
+        t_hold_entry = now_mu()  ### NEW: holding entry = this FORT set call (holding_entry_mu_of_row)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        # FORT_ramp2_smoothstep(self, direction="down")
+        delay(2 * us)
+
+        ### RELEASE: the MW01 pi F=1,mF=0 -> F=2,mF=+1, the parent's block (t_microwave_01_pulse > 0 asserted)
+        self.ttl_microwave_switch.off()  ### turn on MW
+        delay(self.t_microwave_01_pulse)
+        self.ttl_microwave_switch.on()  ### turn off MW
+
+        ############################################### Ramsey-timed survival slots   ### RELEASE: no MW/RF switch below
+        ####### First MW+RF pi/2 slot
+        ### NEW: no t_MW_RF_pulse guard (t_MW_RF_pi_pulse > 0 asserted); explicit POW 0 and CONTINUOUS mode
+        self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                phase=0.0, phase_mode=PHASE_MODE_CONTINUOUS)
+        delay(2 * us)
+
+        ### RELEASE: release-and-recapture at R, where the Stage B first MW+RF pi/2 pulse switches on (the holding
+        ### step + 5.260 us + t_microwave_01_pulse). The existing release idiom, FORT RF switch only: the DDS keeps
+        ### amplitudes[2], so the trap comes back at the HOLDING depth. One event per edge, nothing inside the
+        ### release interval; t_FORT_drop = 0 plays no event (the matched zero-release reference).
+        if self.t_FORT_drop > 0:
+            self.dds_FORT.sw.off()
+            delay(self.t_FORT_drop)
+            self.dds_FORT.sw.on()
+
+        delay(t_half_pi)  ### NEW: pi/2 slot = 0.5 * t_MW_RF_pi_pulse
+
+        t_end = now_mu()  ### NEW: end of the first slot; the dark time is anchored to it
+
+        ### NEW: dark time T. The final-pulse phase write (POW 0) of the Ramsey-timed control is kept: the timeline
+        ### is Stage B's shot_type 2 to the ns plus the MW01 pi edges, shifted by t_FORT_drop after R.
+        delay(2 * us)
+        self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                phase=0.0, phase_mode=PHASE_MODE_CONTINUOUS)
+        at_mu(t_end + T_mu)
+
+        ####### Second MW+RF pi/2 slot
+        delay(t_half_pi)
+
+        t_hold_exit = now_mu()  ### NEW: holding exit = this FORT set call
+        # FORT_ramp2_smoothstep(self, direction="up")
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+        delay(2 * us)
+
+        ############################ blow-away phase - push out atoms in F=2 only
+        ### NEW: the DARK blow-away (same timeline, light off), so retention = recapture x survival
+        if self.t_blowaway > 0.0:
+            self.core_dma.playback_handle(ba_dark_dma_handle)
+
+        delay(0.1 * ms)
+
+        second_shot(self)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+        self.dds_AOM_A6.sw.off()
+
+        end_measurement(self)
+
+        ### NEW: per-shot records, under end_measurement's guard for AllSPCMs_RO1/RO2, so row i of each matches
+        ### row i of AllSPCMs_RO1/RO2 (after the seeds)
+        if not self.in_health_check:
+            self.append_to_dataset('holding_shot_type_of_row', 2)
+            self.append_to_dataset('holding_phase_turns_of_row', 0.0)
+            self.append_to_dataset('holding_dark_time_of_row', dark_time_s)
+            self.append_to_dataset('holding_exposure_of_row', self.core.mu_to_seconds(t_hold_exit - t_hold_entry))
+            self.append_to_dataset('holding_entry_mu_of_row', t_hold_entry)
+            self.core.break_realtime()
+        # delay(6 * ms)  ### hopefully to avoid underflow.
+        # self.append_to_dataset('SPCM0_SinglePhoton', SPCM0_SinglePhoton)
+        # self.append_to_dataset('SPCM1_SinglePhoton', SPCM1_SinglePhoton)
+        delay(1 * ms)
+
+    self.core.break_realtime()
+    # self.dds_FORT.sw.off()
+    delay(1 * ms)
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.dds_microwaves.sw.off()
+
+@kernel
 def microwave_map00_RF01_map00_experiment(self):
     """
     This experiment tries to find the RF transition rate and frequency around 2MHz.
@@ -8898,3 +10141,953 @@ def atom_photon_parity_14_AllSPCM_experiment(self):
         self.append_to_dataset('excitation_cycle_of_row', excitation_cycle_of_row[i])
     self.append_to_dataset('n_passes_per_iteration', n_passes)
     delay(5 * ms)
+
+
+# =====================================================================================================================
+# atom_photon_parity_11_AllSPCM_2_experiment (2026-11-26): parity_11 with a programmed MW+RF analysis phase (Node1
+# phase-validation pilot of the pre-mapping-delay study). Append-only: atom_photon_parity_11_AllSPCM_experiment and
+# record_parity_mapping above are unchanged. Public name has the _2 suffix (user rule 2026-11-14).
+# =====================================================================================================================
+
+@kernel
+def record_parity_mapping_2(self):
+    """record_parity_mapping with the MW+RF analysis phase programmed; used only by
+    atom_photon_parity_11_AllSPCM_2_experiment (2026-11-26).
+
+    The events of record_parity_mapping with t_MW_RF_pulse > 0, except:
+    - the analysis pulse is always played, for self._parity_MW_RF_pulse_s (half the calibrated
+      t_MW_RF_pi_pulse, checked > 0 by the host entry point); t_MW_RF_pulse is not read;
+    - dds_MW_RF is set with phase=self._parity_MW_RF_phase_turns in PHASE_MODE_ABSOLUTE: the phase
+      accumulator clears at this set's IO_UPDATE and the phase offset word (phase * 2**16) then applies,
+      so the RF phase is referenced to this set, at a fixed offset after the MW11 mapping pulse;
+    - dds_microwaves is set in PHASE_MODE_CONTINUOUS, as the kernel setup already sets it: the MW phase
+      runs on from the MW11 mapping pulse through the switch to f_microwaves_m11_dds.
+    Both modes are passed explicitly; with the kernel setup's modes the SPI words are the same as in
+    record_parity_mapping, so at phase 0 this trace equals record_parity_mapping with the same pulse.
+    Returns the offsets after the DMA start (mu): MW11 pulse on, MW11 off, analysis pulse on, analysis
+    off, end of the trace.
+    """
+    with self.core_dma.record("parity_mapping_2"):
+        t_start = now_mu()
+
+        ###todo: if FORT power drifts a lot involving feedcback, FORT power setting should be outside dma
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        delay(2*us)
+
+        t_mapping = now_mu()
+        self.ttl_microwave_switch.off()
+
+        at_mu(t_mapping + int(self.t_microwave_11_pulse / ns))
+        self.ttl_microwave_switch.on()
+        t_mapping_end = now_mu()
+
+        at_mu(t_mapping + 500 + int(self.t_microwave_11_pulse / ns))
+        self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds, amplitude=dB_to_V(self.p_microwaves),
+                                phase_mode=PHASE_MODE_CONTINUOUS)
+        self.dds_MW_RF.set(frequency=self.f_MW_RF_dds, amplitude=dB_to_V(self.p_MW_RF_dds),
+                           phase=self._parity_MW_RF_phase_turns, phase_mode=PHASE_MODE_ABSOLUTE)
+
+        delay(2 * us)
+        t_analysis = now_mu()
+        with parallel:
+            self.ttl_microwave_switch.off()
+            self.dds_MW_RF.sw.on()
+        delay(self._parity_MW_RF_pulse_s)
+        t_analysis_end = now_mu()
+        with parallel:
+            self.ttl_microwave_switch.on()
+            self.dds_MW_RF.sw.off()
+
+        delay(2*us)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+        t_end = now_mu()
+    return (t_mapping - t_start, t_mapping_end - t_start, t_analysis - t_start,
+            t_analysis_end - t_start, t_end - t_start)
+
+
+@kernel
+def _atom_photon_parity_11_AllSPCM_2_kernel(self):
+    """
+    Kernel of atom_photon_parity_11_AllSPCM_2_experiment (the host entry point, below): a copy of
+    atom_photon_parity_11_AllSPCM_experiment with exactly these changes, each marked ### parity_11_2:
+    - the mapping trace is record_parity_mapping_2: the MW+RF analysis pulse is always played, for half the
+      calibrated pi time, with the programmed dds_MW_RF phase;
+    - per herald it also keeps the click times (seconds; -1.0 for the detectors that did not click) and t1, as
+      parity_14 does, and appends them to the existing *_SinglePhoton_reduced_tStamps and reference_tStamps_t1;
+    - per herald it appends the programmed phase, the pulse, the pi time and t_start_MW_mapping_mu to the lists
+      the host entry point creates;
+    - once per point it stores the mapping-trace offsets in parity_mapping_dma_offsets_mu.
+    Excitation, herald logic, mapping timing (click + t_start_MW_mapping_mu), MW11 pulse, blow-away, readout and
+    every parity_11 dataset are unchanged. parity_11's docstring follows.
+
+    *** compatible with either node1 or node2
+    *** DMA
+
+    Same sequence as atom_photon_parity_10_AllSPCM_experiment, plus complete draining of
+    leftover SPCM edges, ported from single_photon_experiment_9_atom_loading_advance_AllSPCM:
+
+    - ttl.timestamp_mu() pops only ONE edge per channel from the RTIO input FIFO. Any extra
+      edge in the same gate (double click, afterpulse, dark count) stays buffered and is
+      returned by a later attempt's timestamp_mu() as a false early count, whose stale
+      timestamp makes at_mu(mapping_click_time + t_start_MW_mapping_mu) underflow unless
+      t_start_MW_mapping_mu is kept large.
+    - parity_10 drained only after a valid single-detector event (detector >= 0). Here every
+      channel that clicked is drained in ALL outcomes, including multi-detector coincidences
+      (detector == -1), so no edge survives into the next excitation attempt.
+    - The parity readout itself was never contaminated: atom_parity_shot counts on the
+      separate ttl_SPCM*_counter channels, not on the timestamp channels drained here.
+    - Goal: with false early counts gone, t_start_MW_mapping_mu can be reduced.
+
+    The sequence:
+    while self.measurement < self.n_measurements:
+        O.P.
+        excitation
+        MW mapping
+        Blow away
+        Atom_parity_RO
+        measurement += 1
+        excitation_cycle += 1
+
+    """
+
+    self.core.reset()
+    delay(1 * ms)
+
+    move_to_target_deg(self, name="780_HWP", target_deg=self.target_780_HWP)
+    move_to_target_deg(self, name="780_QWP", target_deg=self.target_780_QWP)
+    delay(10 * ms)
+    self.core.reset()
+
+    if self.enable_laser_feedback:
+        delay(0.1 * ms)
+        ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_RO setting during feedback.
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+        run_feedback_and_record_FORT_MM_power(self)
+        self.dds_microwaves.sw.on()
+
+    self.core.reset()
+    self.dds_microwaves.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_microwaves.set(frequency=self.f_microwaves_11_dds, amplitude=dB_to_V(self.p_microwaves))
+    delay(1 * ms)
+    self.dds_microwaves.sw.on()  ### turns on the DDS not the switch
+    self.ttl_microwave_switch.on()  ### close the switch
+
+    self.dds_MW_RF.set_phase_mode(PHASE_MODE_ABSOLUTE)
+    self.dds_MW_RF.set(frequency=self.f_MW_RF_dds, amplitude=dB_to_V(self.p_MW_RF_dds))
+    self.dds_MW_RF.sw.off()
+    delay(1 * ms)
+
+    #### recording DMA
+    record_chopped_blow_away(self)
+    record_CW_optical_pumping(self)
+    # record_recooling(self)
+    record_excitation_and_photon_collection(self)
+    ### parity_11_2: record_parity_mapping_2, offsets after the DMA start (mu)
+    t_MW11_on_mu, t_MW11_off_mu, t_analysis_on_mu, t_analysis_off_mu, t_trace_end_mu = record_parity_mapping_2(self)
+
+    #### getting DMA handles
+    ba_dma_handle = self.core_dma.get_handle("chopped_blow_away")
+    CW_OP_handle = self.core_dma.get_handle("CW_optical_pumping")
+    # recooling_dma_handle = self.core_dma.get_handle("recooling")
+    excitation_dma_handle = self.core_dma.get_handle("excitation_and_photon_collection")
+    parity_mapping_dma_handle = self.core_dma.get_handle("parity_mapping_2")  ### parity_11_2
+    delay(10 * ms)
+
+    self.measurement = 0  # advances in end_measurement
+
+    AllSPCMs_parity_RO = [-1] * self.n_measurements
+    SPCM0_SinglePhoton = [-1.0] * self.n_measurements
+    SPCM1_SinglePhoton = [-1.0] * self.n_measurements
+    SPCM0_OtherNode_SinglePhoton = [-1.0] * self.n_measurements
+    SPCM1_OtherNode_SinglePhoton = [-1.0] * self.n_measurements
+    angle_780_HWP = [-1.0] * self.n_measurements  ## in node2, this needs to be -1.0
+    angle_780_QWP = [-1.0] * self.n_measurements  ## in node2, this needs to be -1.0
+    ### parity_11_2: click times (s; -1.0 = that detector did not click) and t1 (s), as parity_14
+    SPCM0_click_time_s = [-1.0] * self.n_measurements
+    SPCM1_click_time_s = [-1.0] * self.n_measurements
+    SPCM0_OtherNode_click_time_s = [-1.0] * self.n_measurements
+    SPCM1_OtherNode_click_time_s = [-1.0] * self.n_measurements
+    t1_s = [0.0] * self.n_measurements
+
+    self.core.break_realtime()
+
+    while self.measurement < self.n_measurements:
+
+        self.core.break_realtime()
+        self.ttl_exc0_switch.on()  # turns off the excitation
+        delay(1 * ms)
+
+        # load_until_atom_smooth_FORT_recycle(self)
+        if self.advance_if_atom_in_first_shot:
+            ### Keep a measurement only once the FIRST SHOT really saw an atom.
+            ### Safe to retry because first_shot writes NO datasets -- every
+            ### append happens in end_measurement -- so a rejected attempt
+            ### leaves no trace in any histogram or h5.
+            atom_confirmed = False
+            confirm_tries = 0
+            while (not atom_confirmed
+                   and confirm_tries < self.max_loading_rounds):
+                confirm_tries += 1
+
+                load_MOT_and_FORT_until_atom_recycle(self)
+
+                delay(1 * ms)
+                self.ttl_microwave_switch.on()  ### close the switch
+                delay(20*us)
+                self.dds_microwaves.sw.on()  ### turns on the DDS not the switch
+
+                first_shot(self)
+
+                ### counts/s on BOTH sides: AllSPCMs_RO1 is raw counts over
+                ### t_SPCM_first_shot and the threshold is a rate.
+                if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                        > self.single_atom_threshold):
+                    atom_confirmed = True
+                else:
+                    ### The loader's already-loaded pre-check reads AllSPCMs_RO2.
+                    ### The shot above just proved the trap empty, so a stale value
+                    ### would make the loader return without loading and this loop
+                    ### would spin. Only on a retry: clearing it before attempt 1
+                    ### would defeat the recycle path and force a full MOT load
+                    ### every measurement.
+                    self.AllSPCMs_RO2 = 0
+                    ### the rejected attempt's host RPCs advanced the wall clock
+                    ### while the timeline cursor stood still
+                    self.core.break_realtime()
+
+            ### Loading probability is 1 / mean(this series): the confirm loop
+            ### makes n_atom_loaded_per_iteration count loads across attempts
+            ### rather than measurements, so this is where that goes.
+            self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+            self.core.break_realtime()
+
+        else:
+            load_MOT_and_FORT_until_atom_recycle(self)
+
+            delay(1 * ms)
+            self.ttl_microwave_switch.on()  ### close the switch
+            delay(20*us)
+            self.dds_microwaves.sw.on()  ### turns on the DDS not the switch
+
+            first_shot(self)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        delay(10 * us)
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        if not self.PGC_and_RO_with_on_chip_beams:
+            self.dds_AOM_A5.sw.off()
+            self.dds_AOM_A6.sw.off()
+        delay(10 * us)
+
+        ### GRIN1 RF (D1 tone) and GRIN2 RF (excitation tone) stay on for the entire excitation + OP loop;
+        ### the GRIN1 and GRIN2 switches turn the D1 and Exc light on and off
+        self.ttl_GRIN2_switch.on()  # turns off excitation ## make this global?
+
+        self.dds_GRIN1.set(frequency=self.f_GRIN1_D1_pumping, amplitude=dB_to_V(self.p_GRIN1_D1_pumping))
+        delay(5 * us)
+        self.dds_GRIN2.set(frequency=self.f_GRIN2_excitation, amplitude=dB_to_V(self.p_GRIN2_excitation))
+        delay(5 * us)
+        self.dds_GRIN1.sw.on()  # GRIN1 RF ON, external sw not activated yet  # GRIN2 DDS ON
+        delay(5 * us)
+        self.dds_GRIN2.sw.on()  # GRIN2 RF ON, external sw not activated yet  # GRIN2 DDS ON
+        delay(5 * us)
+
+        excitation_cycle = 0  ### just for initialization.
+
+        if self.AllSPCMs_RO1 / self.t_SPCM_first_shot > self.single_atom_threshold:
+            delay(1 * ms)
+
+            ### with cw pumping:
+            ### TODO: Make sure this works fine in this experiment. I have not run this experiment with CW OP yet.
+            ### Akbar 2026-03-26
+            if self.t_pumping > 0.0:
+                # delay(10 * us)
+                # CW_optical_pumping_node2(self)
+                self.core_dma.playback_handle(CW_OP_handle)
+            # t_after_OP_dma = now_mu()
+
+            # if self.which_node == "alice":
+            #     ### Changing the bias field.
+            #     self.zotino0.set_dac([self.AZ_bottom_volts_microwave, -self.AZ_bottom_volts_microwave,
+            #                           self.AX_volts_microwave, self.AY_volts_microwave],
+            #                          channels=self.coil_channels)
+            #     delay(1 * ms)
+
+            #
+            # self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+            # delay(10 * us)
+
+            ############################### excitation phase - excite F=1,m=0 -> F'=0,m'=0, detect photon
+            for excitation_attempt in range(self.n_excitation_attempts):
+                # self.ttl_exc0_switch.off()  # turns on the excitation0 AOM
+
+                # slack = now_mu() - self.core.get_rtio_counter_mu()
+                # if slack < 1e5:
+                #     # self.print_async("slack added in measurement:", self.measurement)
+                #     self.core.break_realtime()
+
+                self.dds_microwaves.set(frequency=self.f_microwaves_11_dds, amplitude=dB_to_V(self.p_microwaves))
+                delay(5 * us)
+
+                dma_start_mu = now_mu()
+                self.core_dma.playback_handle(excitation_dma_handle)
+
+                t1 = dma_start_mu + self.core.seconds_to_mu(5 * us)
+                t_end_SPCM = t1 + int(self.gate_start_offset_mu) + self.core.seconds_to_mu(self.t_photon_collection_time)
+
+                SPCM0_click_time = self.ttl_SPCM0.timestamp_mu(t_end_SPCM)
+                SPCM1_click_time = self.ttl_SPCM1.timestamp_mu(t_end_SPCM)
+                SPCM0_OtherNode_click_time = self.ttl_SPCM0_OtherNode.timestamp_mu(t_end_SPCM)
+                SPCM1_OtherNode_click_time = self.ttl_SPCM1_OtherNode.timestamp_mu(t_end_SPCM)
+
+                detector = -1
+                mapping_click_time = 0
+
+                if SPCM0_click_time > 0 and SPCM1_click_time < 0 and SPCM0_OtherNode_click_time < 0 and SPCM1_OtherNode_click_time < 0:
+                    detector, mapping_click_time = 0, SPCM0_click_time
+                elif SPCM0_click_time < 0 and SPCM1_click_time > 0 and SPCM0_OtherNode_click_time < 0 and SPCM1_OtherNode_click_time < 0:
+                    detector, mapping_click_time = 1, SPCM1_click_time
+                elif SPCM0_click_time < 0 and SPCM1_click_time < 0 and SPCM0_OtherNode_click_time > 0 and SPCM1_OtherNode_click_time < 0:
+                    detector, mapping_click_time = 2, SPCM0_OtherNode_click_time
+                elif SPCM0_click_time < 0 and SPCM1_click_time < 0 and SPCM0_OtherNode_click_time < 0 and SPCM1_OtherNode_click_time > 0:
+                    detector, mapping_click_time = 3, SPCM1_OtherNode_click_time
+
+                ### Drain all additional edges, including when the timestamp buffer is already full.
+                ### With no valid single-detector event (detector == -1, e.g. two SPCMs clicked in the
+                ### same gate), parity_10 never drained, so the leftover edges reappeared in the next
+                ### attempt as false early counts. The valid-event path drains after atom_parity_shot
+                ### below, keeping the time-critical at_mu() mapping jump free of extra input reads.
+                if detector < 0:
+                    if SPCM0_click_time > 0: self.ttl_SPCM0.count(t_end_SPCM)
+                    if SPCM1_click_time > 0: self.ttl_SPCM1.count(t_end_SPCM)
+                    if SPCM0_OtherNode_click_time > 0: self.ttl_SPCM0_OtherNode.count(t_end_SPCM)
+                    if SPCM1_OtherNode_click_time > 0: self.ttl_SPCM1_OtherNode.count(t_end_SPCM)
+
+                if detector >= 0:
+                    at_mu(mapping_click_time + self.t_start_MW_mapping_mu)
+                    # self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+                    ##todo: I am setting FORT drop in dma because FORT power barely drifts.
+
+                    # delay(2 * us)
+                    self.core_dma.playback_handle(parity_mapping_dma_handle)
+
+                    # delay(5 * us)
+                    # self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+                    ##todo: I am setting FORT drop in dma because FORT power barely drifts.
+                    # t_after_parity_mapping = now_mu()
+
+                    self.core.break_realtime()
+
+                    delay(5 * us)
+                    self.core_dma.playback_handle(ba_dma_handle)
+
+                    delay(5 * us)
+                    atom_parity_shot(self)
+
+                    ### actually this is not necessary;
+                    ### Drain the herald channel's additional edges from the photon gate.
+                    ### Exactly one detector clicked in this branch, so only that channel can hold leftovers.
+                    if SPCM0_click_time > 0: self.ttl_SPCM0.count(t_end_SPCM)
+                    if SPCM1_click_time > 0: self.ttl_SPCM1.count(t_end_SPCM)
+                    if SPCM0_OtherNode_click_time > 0: self.ttl_SPCM0_OtherNode.count(t_end_SPCM)
+                    if SPCM1_OtherNode_click_time > 0: self.ttl_SPCM1_OtherNode.count(t_end_SPCM)
+
+                    self.core.break_realtime()
+                    delay(1 * ms)
+                    AllSPCMs_parity_RO[self.measurement] = self.AllSPCMs_parity_RO
+                    SPCM0_SinglePhoton[self.measurement] = 1.0 if detector == 0 else 0.0
+                    SPCM1_SinglePhoton[self.measurement] = 1.0 if detector == 1 else 0.0
+                    SPCM0_OtherNode_SinglePhoton[self.measurement] = 1.0 if detector == 2 else 0.0
+                    SPCM1_OtherNode_SinglePhoton[self.measurement] = 1.0 if detector == 3 else 0.0
+                    angle_780_HWP[self.measurement] = self.target_780_HWP
+                    angle_780_QWP[self.measurement] = self.target_780_QWP
+                    ### parity_11_2: click times and t1, as parity_14
+                    SPCM0_click_time_s[self.measurement] = self.core.mu_to_seconds(SPCM0_click_time) if SPCM0_click_time > 0 else -1.0
+                    SPCM1_click_time_s[self.measurement] = self.core.mu_to_seconds(SPCM1_click_time) if SPCM1_click_time > 0 else -1.0
+                    SPCM0_OtherNode_click_time_s[self.measurement] = self.core.mu_to_seconds(SPCM0_OtherNode_click_time) if SPCM0_OtherNode_click_time > 0 else -1.0
+                    SPCM1_OtherNode_click_time_s[self.measurement] = self.core.mu_to_seconds(SPCM1_OtherNode_click_time) if SPCM1_OtherNode_click_time > 0 else -1.0
+                    t1_s[self.measurement] = self.core.mu_to_seconds(t1)
+
+                    delay(1 * ms)
+
+                    # t_delay_checker = (t_after_parity_mapping - t_after_OP_dma)
+                    # print("t_delay_checker: ", t_delay_checker)
+
+                    self.measurement += 1
+                    break
+
+            delay(20 * us)
+            excitation_cycle += 1
+
+
+        delay(5*us)
+        ### Restore feedback amplitudes while RF switches are off
+        self.dds_AOM_A5.set(frequency=self.AOM_A5_freq, amplitude=self.stabilizer_AOM_A5.amplitude)
+        self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self.stabilizer_AOM_A6.amplitude)
+
+        delay(1 * ms)
+        second_shot(self)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        delay(1 * ms)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+        self.dds_AOM_A6.sw.off()
+
+        self.measurement -= 1
+        end_measurement(self)
+
+        delay(5 * ms)
+
+        self.append_to_dataset('n_excitation_cycles', excitation_cycle)
+        delay(1 * ms)
+
+    # delay(15 * ms)
+    self.core.break_realtime()
+    for i in range(self.n_measurements):
+        self.append_to_dataset('AllSPCMs_parity_RO', AllSPCMs_parity_RO[i])
+        # self.append_to_dataset('SPCM0_SinglePhoton_parity', SPCM0_SinglePhoton[i])
+        # self.append_to_dataset('SPCM1_SinglePhoton_parity', SPCM1_SinglePhoton[i])
+        self.append_to_dataset('SPCM0_SinglePhoton', SPCM0_SinglePhoton[i])
+        self.append_to_dataset('SPCM1_SinglePhoton', SPCM1_SinglePhoton[i])
+        self.append_to_dataset('SPCM0_OtherNode_SinglePhoton', SPCM0_OtherNode_SinglePhoton[i])
+        self.append_to_dataset('SPCM1_OtherNode_SinglePhoton', SPCM1_OtherNode_SinglePhoton[i])
+        self.append_to_dataset('angle_780_HWP', angle_780_HWP[i])
+        self.append_to_dataset('angle_780_QWP', angle_780_QWP[i])
+        ### parity_11_2
+        self.append_to_dataset('SPCM0_SinglePhoton_reduced_tStamps', SPCM0_click_time_s[i])
+        self.append_to_dataset('SPCM1_SinglePhoton_reduced_tStamps', SPCM1_click_time_s[i])
+        self.append_to_dataset('SPCM0_OtherNode_SinglePhoton_reduced_tStamps', SPCM0_OtherNode_click_time_s[i])
+        self.append_to_dataset('SPCM1_OtherNode_SinglePhoton_reduced_tStamps', SPCM1_OtherNode_click_time_s[i])
+        self.append_to_dataset('reference_tStamps_t1', t1_s[i])
+        self.append_to_dataset('parity_MW_RF_phase_turns', self._parity_MW_RF_phase_turns)
+        self.append_to_dataset('parity_MW_RF_pulse_s', self._parity_MW_RF_pulse_s)
+        self.append_to_dataset('parity_MW_RF_pi_pulse_s', self.t_MW_RF_pi_pulse)
+        self.append_to_dataset('parity_t_start_MW_mapping_mu', self.t_start_MW_mapping_mu)
+    ### parity_11_2: mapping-trace offsets, mu after the DMA start (= click + t_start_MW_mapping_mu):
+    ### MW11 pulse on, MW11 off, analysis pulse on, analysis off, end of the trace
+    self.set_dataset('parity_mapping_dma_offsets_mu', [t_MW11_on_mu, t_MW11_off_mu, t_analysis_on_mu,
+                                                       t_analysis_off_mu, t_trace_end_mu])
+    delay(5 * ms)
+
+
+def atom_photon_parity_11_AllSPCM_2_experiment(self):
+    """atom_photon_parity_11_AllSPCM_experiment with a programmed MW+RF analysis phase; host entry point
+    called by the existing single-node GVS (2026-11-26: Node1 phase-validation pilot of the
+    pre-mapping-delay study).
+
+    Append-only interface, as Two_nodes_atom_atom_parity_experiment:
+    - scan the EXISTING dummy_variable: the MW+RF analysis phase in TURNS, 0 <= phase < 1
+      (0, 0.125, ..., 0.875; degrees are refused);
+    - the analysis pulse is half the calibrated t_MW_RF_pi_pulse and is always played;
+      t_MW_RF_pulse is not read and keeps its stored value;
+    - scan_variable2, if any, may only be t_start_MW_mapping_mu (the mapping delay);
+    - everything else is parity_11: excitation, herald logic, mapping at click + t_start_MW_mapping_mu,
+      MW11 pulse, blow-away, readout and datasets.
+    Phase coordinate: the programmed phase is the dds_MW_RF phase offset (POW = phase * 2**16) applied
+    after the accumulator clears at the IO_UPDATE of the dds_MW_RF set in record_parity_mapping_2
+    (PHASE_MODE_ABSOLUTE); dds_microwaves stays PHASE_MODE_CONTINUOUS from the MW11 mapping pulse on.
+    The qubit phase is this plus an unknown fixed offset, so fringes are reported in this coordinate.
+    Per herald (no leading dummy row): parity_MW_RF_phase_turns, parity_MW_RF_pulse_s,
+    parity_MW_RF_pi_pulse_s, parity_t_start_MW_mapping_mu; the click times go to the existing
+    *_SinglePhoton_reduced_tStamps and reference_tStamps_t1 (seconds, as parity_14).
+    Per point: parity_mapping_dma_offsets_mu.
+    The kernel appends all of these after its loop, so an underflow leaves them as they were; the length
+    check below refuses a misaligned point.
+    Do not add @kernel here: validation and metadata initialization are host-side.
+    """
+    import math
+
+    phase = float(self.dummy_variable)
+    if not math.isfinite(phase) or not 0.0 <= phase < 1.0:
+        raise ValueError("dummy_variable is the MW+RF analysis phase in TURNS: "
+                         "use 0, 0.125, ..., 0.875, not degrees.")
+    # Existing GVS resolves these names before calling the host entry point.
+    if getattr(self, "scan_variable1", None) not in (None, "dummy_variable"):
+        raise ValueError("For this entry point scan dummy_variable (the analysis phase) as scan variable 1.")
+    variable2 = getattr(self, "scan_variable2", None)
+    if variable2 is not None and not str(variable2).startswith("t_start_MW_mapping_mu"):
+        raise ValueError("scan_variable2 may only be t_start_MW_mapping_mu (the mapping delay).")
+
+    pi = float(self.t_MW_RF_pi_pulse)
+    if not math.isfinite(pi) or pi <= 0.0:
+        raise ValueError("Calibrate a positive t_MW_RF_pi_pulse first.")
+    pulse = 0.5 * pi
+    if self.core.seconds_to_mu(pulse) <= 0:
+        raise ValueError("The pi/2 analysis pulse must span at least one machine unit.")
+
+    metadata = ("parity_MW_RF_phase_turns", "parity_MW_RF_pulse_s",
+                "parity_MW_RF_pi_pulse_s", "parity_t_start_MW_mapping_mu")
+    # angle_780_HWP has no leading dummy row (Base seeds it empty for every run): its length is the
+    # number of heralds so far, which tells a run's first point from the next scan point.
+    n_before = len(self.get_dataset("angle_780_HWP", archive=False))
+    if n_before == 0:
+        # Reset stale master-side arrays from any earlier RID as well.
+        for key in metadata:
+            self.set_dataset(key, [], broadcast=True, persist=False, archive=True)
+    else:
+        for key in metadata:
+            value = self.get_dataset(key, default=None, archive=False)
+            if value is None or len(value) != n_before:
+                raise ValueError("Per-herald phase metadata is absent or misaligned: " + key)
+
+    # Private, run-local inputs to the kernel and its recorder; not experiment variables.
+    self._parity_MW_RF_phase_turns = phase
+    self._parity_MW_RF_pulse_s = pulse
+    for key, value in (
+        ("atomic_parity_basis", "photon_superposition_basis_MW_RF_phase_scan"),
+        ("atomic_parity_phase_source", "dummy_variable_in_turns"),
+        ("atomic_parity_phase_reference",
+         "dds_MW_RF PHASE_MODE_ABSOLUTE, cleared at its set IO_UPDATE in record_parity_mapping_2; "
+         "dds_microwaves PHASE_MODE_CONTINUOUS"),
+        ("atomic_parity_code_version", "20261126_parity_11_2_v1"),
+        ("atomic_parity_base_function", "atom_photon_parity_11_AllSPCM_experiment"),
+    ):
+        self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+    _atom_photon_parity_11_AllSPCM_2_kernel(self)
+
+@kernel
+def microwave_Rabi_2_FORT_off_experiment(self):
+    """
+    FORT-OFF microwave spectroscopy: microwave_Rabi_2_experiment with the FORT RF switched OFF while the microwave
+    pulse plays, so the line is measured without any FORT light shift (scalar or vector). Same use as the parent:
+    scan f_microwaves_dds around f_microwaves_00_dds / f_microwaves_01_dds with t_microwave_pulse set to the pi time
+    of that line; resonance = retention dip (F=2 is blown away).
+
+    Identical to microwave_Rabi_2_experiment in every respect - loading and recycling, first shot and the
+    confirm-by-first-shot loop, recooling, the OP DMA "CW_optical_pumping" (PGC->OP coil switch at its LDAC,
+    delay(t_OP_coil_relax_time), D1 pumping), the 10 us, the MW DDS frequency/amplitude, the t_FORT_drop branch,
+    the chopped blow-away DMA, the second shot, end_measurement and every dataset - except EXACTLY three statements
+    of the `if self.t_microwave_pulse > 0.0:` block:
+
+      1. the pre-pulse FORT set writes amplitudes[1] (SCIENCE) instead of amplitudes[2] (holding). Same AD9910 SPI
+         transaction (write64 + IO_UPDATE, ~1.256 us of timeline), same IO_UPDATE instant, so every later event keeps
+         its timestamp; the DDS simply stays at the science amplitude first_shot left it at, so the FORT comes back
+         at science after the pulse (recapture at the deepest available level, the K1 configuration below).
+      2. dds_FORT.sw.off() 1 us before the MW switch opens (the parent's delay(2 * us) split into 1 + 1 us).
+      3. dds_FORT.sw.on() 1 us after the MW switch closes (the parent's second delay(2 * us) split into 1 + 1 us).
+
+    The MW-open edge therefore keeps EXACTLY the parent's time after the OP DMA, i.e. the same coil-to-probe time:
+    OP-coil LDAC -> MW open = t_OP_coil_relax_time + t_pumping + t_depumping + 19.029 us (1.621029 ms at 1.5 ms /
+    100 us / 2 us, both nodes). The field is still settling there (Node1: +22 mG between 1.5 and 2.5 ms after the
+    switch, ~15 Hz of f01 per us; S:/re1/thermal/step2/REPORT_20261125_night.md), so this matters at the 10 Hz level.
+    Event count per shot: the parent's + 2 (one sw.off, one sw.on, each on its own timestamp, each followed by
+    delay(1 * us): no shared timestamps, no at_mu rewinds).
+
+    Programmed timeline from the pre-pulse FORT set call E (AD9910 set = 3 SPI words at div 2 = 1.248 us, then the
+    IO_UPDATE, cursor E + 1.256 us; plus the per-channel io_update_delay from the Urukul EEPROM, identical in parent
+    and child):
+        E               dds_FORT.set(science)              IO_UPDATE ~E + 1.248 us (no-op: already at science)
+        E + 2.256 us    dds_FORT.sw.off()                  FORT RF off: RELEASE (from science)
+        E + 3.256 us    ttl_microwave_switch.off()         MW on (parent: same instant)
+        + t             ttl_microwave_switch.on()          MW off, t = t_microwave_pulse
+        + 1 us          dds_FORT.sw.on()                   FORT RF on: RECAPTURE at science
+        + 2 us          dds_FORT.set(science)              unchanged (no-op), then delay(2 us) as the parent
+    Commanded FORT-off window = t_microwave_pulse + 2.000 us. With the stored pulses (archive of RID 42363,
+    2026-11-30): Node1 MW00 4.2 us -> 6.2 us, MW01 14.9 us -> 16.9 us; Node2 MW00 7.3 us -> 9.3 us,
+    MW01 5.4 us -> 7.4 us. (The parent holds the atom at HOLDING for t + 5.256 us instead.)
+
+    Why 1 us margins: both FORT edges go through the same Urukul sw path (~150 ns, documentation/upgrade_notes/
+    chopped_RO_ideas.md 8.2) and the FORT AOM (fall ~100 ns, comment at experiment_functions_obsolete.py:1263; the
+    chopped blow-away already relies on 0.35-0.42 us FORT-off windows), so the light is gone well before the MW
+    switch, whose own turn-on lags its TTL by ~0.42 us (Rabi-fit dead time, MSO audit 2026-11-11). Not yet measured
+    optically for this sequence: check once on a scope (FORT monitor photodiode, trigger on the MW TTL).
+
+    Survival cost (measured with the parent's t_FORT_drop release at science after OP, recapture at science,
+    blow-away light off): Node1, relax 1.5 ms: 10 us -> 0.43 of the 0 us retention (RIDs 41981, 42019-42021);
+    relax 100 ms: 10 us 0.40-0.47, 20 us 0.13-0.22, 100 us <= 0.01 (RID 41978). Node2 has release curves only
+    right after the first shot (RID 41766: 10 us 0.77, 20 us 0.43) - measure the OP-context curve first (control E1
+    of the plan). Losses are state-independent, so they lower the contrast but do not move the line centre.
+
+    Use (GVS single node; nothing is written back):
+        GeneralVariableScan_master_satellite_single_node, selected_node NodeX, experiment_function this name,
+        scan_variable1_name 'f_microwaves_dds', run_health_check False, health_check_optimize_directly False,
+        override_ExperimentVariables_NodeX = the acquisition overrides of that node (e.g. Node2 "{'AY_volts_OP':
+        6.651, 't_OP_coil_relax_time': 0.0015, 'p_microwaves': -1.0, ...}") plus 't_microwave_pulse': the pi time
+        of the line (t_microwave_00_pulse or t_microwave_01_pulse value) and 't_FORT_drop': 0.0.
+    Controls with no new code: a far-detuned f_microwaves_dds (f_microwaves_00_dds +- 12 MHz, beyond every
+    F=1 <-> F=2 line at ~3.2 G for either LO sign) in this function = OFF-window survival without transfer, and the
+    same point in microwave_Rabi_2_experiment = the FORT-ON (holding) reference; t_microwave_pulse 0 = no MW block
+    at all (then this function plays exactly the parent's events).
+
+    self is the experiment instance to which ExperimentVariables are bound. Master-satellite single-node.
+    """
+
+    self.core.reset()
+
+    self.n_feedback_per_iteration = 2  ### number of times the feedback runs in each iteration. Updates in atom loading subroutines.
+    ### Required only for averaging RF powers over iterations in analysis. Starts with 2 because RF is measured at least 2 times
+    ### in each iteration.
+    self.n_atom_loaded_per_iteration = 0
+
+    if self.enable_laser_feedback:
+        ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+        run_feedback_and_record_FORT_MM_power(self)
+        delay(1 * ms)
+
+    record_chopped_blow_away(self)
+    record_CW_optical_pumping(self)
+
+    ba_dma_handle = self.core_dma.get_handle("chopped_blow_away")
+    CW_OP_handle = self.core_dma.get_handle("CW_optical_pumping")
+
+    self.core.break_realtime()
+    self.core.reset()
+
+    self.dds_microwaves.set(frequency=self.f_microwaves_dds, amplitude=dB_to_V(self.p_microwaves))
+    delay(1 * ms)
+    self.dds_microwaves.sw.on()
+    delay(1 * ms)
+
+    self.measurement = 0
+    while self.measurement < self.n_measurements:
+
+        if self.advance_if_atom_in_first_shot:
+            ### Keep a measurement only once the FIRST SHOT really saw an atom.
+            ### Safe to retry because first_shot writes NO datasets -- every
+            ### append happens in end_measurement -- so a rejected attempt
+            ### leaves no trace in any histogram or h5.
+            atom_confirmed = False
+            confirm_tries = 0
+            while (not atom_confirmed
+                   and confirm_tries < self.max_loading_rounds):
+                confirm_tries += 1
+
+                load_until_atom_smooth_FORT_recycle(self)
+
+                delay(1 * ms)
+                first_shot(self)
+
+                ### counts/s on BOTH sides: AllSPCMs_RO1 is raw counts over
+                ### t_SPCM_first_shot and the threshold is a rate.
+                if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                        > self.single_atom_threshold):
+                    atom_confirmed = True
+                else:
+                    ### The loader's already-loaded pre-check reads AllSPCMs_RO2.
+                    ### The shot above just proved the trap empty, so a stale value
+                    ### would make the loader return without loading and this loop
+                    ### would spin. Only on a retry: clearing it before attempt 1
+                    ### would defeat the recycle path and force a full MOT load
+                    ### every measurement.
+                    self.AllSPCMs_RO2 = 0
+                    ### the rejected attempt's host RPCs advanced the wall clock
+                    ### while the timeline cursor stood still
+                    self.core.break_realtime()
+
+            ### Loading probability is 1 / mean(this series): the confirm loop
+            ### makes n_atom_loaded_per_iteration count loads across attempts
+            ### rather than measurements, so this is where that goes.
+            self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+            self.core.break_realtime()
+
+        else:
+            load_until_atom_smooth_FORT_recycle(self)
+
+            delay(1 * ms)
+            first_shot(self)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        delay(0.1 * ms)
+        if not self.PGC_and_RO_with_on_chip_beams:
+            self.dds_AOM_A5.sw.off()
+            self.dds_AOM_A6.sw.off()
+
+        ############################
+        # optical pumping phase - pumps atoms into F=1,m_F=0
+        ############################
+        ### with cw pumping (the OP DMA holds the PGC->OP coil switch and delay(t_OP_coil_relax_time)):
+        if self.t_pumping > 0.0:
+            self.core_dma.playback_handle(CW_OP_handle)
+
+        ##todo: this is hardcoded delay to acount for coil drift- set it smaller so that mapping is tuned correclty
+        delay(10*us)
+
+        ############################
+        # microwave phase, FORT OFF
+        ############################
+
+        if self.t_microwave_pulse > 0.0:
+            ### FORT_OFF 1/3: SCIENCE, not holding. Same SPI transaction and IO_UPDATE time as the parent's holding
+            ### set, so the MW edge below keeps the parent's timestamp; the DDS stays where first_shot set it, and
+            ### the trap comes back at science after the pulse.
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+            delay(1 * us)
+            self.dds_FORT.sw.off()  ### FORT_OFF 2/3: release, 1 us before the MW opens (light gone in < ~0.3 us)
+            delay(1 * us)
+
+            self.ttl_microwave_switch.off()
+            delay(self.t_microwave_pulse)
+            self.ttl_microwave_switch.on()
+            delay(1 * us)
+            self.dds_FORT.sw.on()  ### FORT_OFF 3/3: recapture at science, 1 us after the MW closes
+            delay(1 * us)
+
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+            delay(2 * us)
+
+        if self.t_FORT_drop > 0:
+            self.dds_FORT.sw.off()
+            delay(self.t_FORT_drop)
+            self.dds_FORT.sw.on()
+
+        if self.t_blowaway > 0.0:
+            self.core_dma.playback_handle(ba_dma_handle)
+
+        delay(5*us)
+        ### Restore feedback amplitudes while RF switches are off
+        self.dds_AOM_A5.set(frequency=self.AOM_A5_freq, amplitude=self.stabilizer_AOM_A5.amplitude)
+        self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self.stabilizer_AOM_A6.amplitude)
+
+        second_shot(self)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+        self.dds_AOM_A6.sw.off()
+
+        end_measurement(self)
+        delay(5 * ms)  ### hopefully to avoid underflow.
+
+    delay(1 * ms)
+    self.dds_microwaves.sw.off()
+    self.dds_FORT.sw.off()
+
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+
+
+@kernel
+def microwave_Rabi_2_FORT_off_lead1_experiment(self):
+    """FORT-OFF microwave spectroscopy, FORT RF off 1 us before the MW opens, FORT restored at a fixed time
+    MW-open + max(t_microwave_pulse + 1 us, t_FORT_drop). Body: _microwave_Rabi_2_FORT_off_window (lead_us = 1).
+    Delay test of 2026-12-01: documentation/upgrade_notes/microwave_FORT_off_lead.md."""
+    _microwave_Rabi_2_FORT_off_window(self, 1)
+
+
+@kernel
+def microwave_Rabi_2_FORT_off_lead3_experiment(self):
+    """As microwave_Rabi_2_FORT_off_lead1_experiment with the FORT RF off 3 us before the MW opens (lead_us = 3)."""
+    _microwave_Rabi_2_FORT_off_window(self, 3)
+
+
+@kernel
+def microwave_Rabi_2_FORT_off_lead5_experiment(self):
+    """As microwave_Rabi_2_FORT_off_lead1_experiment with the FORT RF off 5 us before the MW opens (lead_us = 5)."""
+    _microwave_Rabi_2_FORT_off_window(self, 5)
+
+
+@kernel
+def _microwave_Rabi_2_FORT_off_window(self, lead_us):
+    """
+    Body of microwave_Rabi_2_FORT_off_lead{1,3,5}_experiment. It is microwave_Rabi_2_FORT_off_experiment (deployed
+    2026-11-30) with exactly three edits to the FORT-off window; everything else is identical: loading and recycling,
+    first shot and the confirm loop, recooling, the OP DMA, the MW DDS, the chopped blow-away, the second shot,
+    end_measurement and every dataset.
+
+      1. FORT RF off lead_us before the MW switch opens. The MW-open instant is NOT moved: it stays the parent's,
+         C + 13.256 us after the end C of the OP DMA (OP-coil LDAC -> MW open = t_OP_coil_relax_time + t_pumping +
+         t_depumping + 19.029 us, the coil-referenced probe time of every earlier run). Only the switch-off moves:
+             lead 1:  C+10 us dds_FORT.set (science, no-op) | +1 us sw.off (MW-1 us)  | +1 us  MW open
+             lead 3:  C+10.256 us sw.off (MW-3 us) | +0.504 us dds_FORT.set, its IO_UPDATE 0.76 us later than the
+                      parent's (RF already off; the DDS is already at science) | +1.24 us MW open
+                      (all three delays are multiples of the 8 ns coarse RTIO period, so the set lands on the same
+                      grid phase as the parent's and the MW edge keeps its timestamp exactly)
+             lead 5:  C+8.256 us sw.off (MW-5 us), inside the 10 us gap after the OP DMA | +1.744 us dds_FORT.set |
+                      +2 us MW open
+      2. FORT RF on at a FIXED time after the MW opens: MW-open + window, window = max(t_microwave_pulse + 1 us,
+         t_FORT_drop). Set t_FORT_drop (run-only override) to the longest pulse of the run + 1 us and every pulse
+         length of the run gets the same restore instant, the same dark time (lead + window) and the same timing of
+         everything after it (recapture, blow-away, second shot). t_FORT_drop = 0: 1 us after the pulse, as deployed.
+      3. No separate t_FORT_drop release after the pulse: in these versions t_FORT_drop only sets the window above.
+
+    Programmed only: the optical FORT extinction and the MW turn-on are NOT measured by this code. t_microwave_pulse
+    = 0 plays the parent's events (no FORT switching). No new ExperimentVariable, dataset or DMA name; no timeline
+    rewind; each switch event on its own timestamp.
+    """
+
+    self.core.reset()
+
+    self.n_feedback_per_iteration = 2  ### number of times the feedback runs in each iteration. Updates in atom loading subroutines.
+    ### Required only for averaging RF powers over iterations in analysis. Starts with 2 because RF is measured at least 2 times
+    ### in each iteration.
+    self.n_atom_loaded_per_iteration = 0
+
+    if self.enable_laser_feedback:
+        ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+        run_feedback_and_record_FORT_MM_power(self)
+        delay(1 * ms)
+
+    record_chopped_blow_away(self)
+    record_CW_optical_pumping(self)
+
+    ba_dma_handle = self.core_dma.get_handle("chopped_blow_away")
+    CW_OP_handle = self.core_dma.get_handle("CW_optical_pumping")
+
+    self.core.break_realtime()
+    self.core.reset()
+
+    self.dds_microwaves.set(frequency=self.f_microwaves_dds, amplitude=dB_to_V(self.p_microwaves))
+    delay(1 * ms)
+    self.dds_microwaves.sw.on()
+    delay(1 * ms)
+
+    self.measurement = 0
+    while self.measurement < self.n_measurements:
+
+        if self.advance_if_atom_in_first_shot:
+            ### Keep a measurement only once the FIRST SHOT really saw an atom.
+            ### Safe to retry because first_shot writes NO datasets -- every
+            ### append happens in end_measurement -- so a rejected attempt
+            ### leaves no trace in any histogram or h5.
+            atom_confirmed = False
+            confirm_tries = 0
+            while (not atom_confirmed
+                   and confirm_tries < self.max_loading_rounds):
+                confirm_tries += 1
+
+                load_until_atom_smooth_FORT_recycle(self)
+
+                delay(1 * ms)
+                first_shot(self)
+
+                ### counts/s on BOTH sides: AllSPCMs_RO1 is raw counts over
+                ### t_SPCM_first_shot and the threshold is a rate.
+                if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                        > self.single_atom_threshold):
+                    atom_confirmed = True
+                else:
+                    ### The loader's already-loaded pre-check reads AllSPCMs_RO2.
+                    ### The shot above just proved the trap empty, so a stale value
+                    ### would make the loader return without loading and this loop
+                    ### would spin. Only on a retry: clearing it before attempt 1
+                    ### would defeat the recycle path and force a full MOT load
+                    ### every measurement.
+                    self.AllSPCMs_RO2 = 0
+                    ### the rejected attempt's host RPCs advanced the wall clock
+                    ### while the timeline cursor stood still
+                    self.core.break_realtime()
+
+            ### Loading probability is 1 / mean(this series): the confirm loop
+            ### makes n_atom_loaded_per_iteration count loads across attempts
+            ### rather than measurements, so this is where that goes.
+            self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+            self.core.break_realtime()
+
+        else:
+            load_until_atom_smooth_FORT_recycle(self)
+
+            delay(1 * ms)
+            first_shot(self)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        delay(0.1 * ms)
+        if not self.PGC_and_RO_with_on_chip_beams:
+            self.dds_AOM_A5.sw.off()
+            self.dds_AOM_A6.sw.off()
+
+        ############################
+        # optical pumping phase - pumps atoms into F=1,m_F=0
+        ############################
+        ### with cw pumping (the OP DMA holds the PGC->OP coil switch and delay(t_OP_coil_relax_time)):
+        if self.t_pumping > 0.0:
+            self.core_dma.playback_handle(CW_OP_handle)
+
+        ##todo: this is hardcoded delay to acount for coil drift- set it smaller so that mapping is tuned correclty
+        if self.t_microwave_pulse > 0.0 and lead_us == 5:
+            delay(8.256 * us)
+            self.dds_FORT.sw.off()  ### FORT_OFF lead 5: release 5 us before the MW opens (MW instant unchanged)
+            delay(1.744 * us)
+        else:
+            delay(10*us)
+
+        ############################
+        # microwave phase, FORT OFF
+        ############################
+
+        if self.t_microwave_pulse > 0.0:
+            ### FORT set at SCIENCE (no-op: first_shot left it there); the MW edge keeps the parent's timestamp
+            if lead_us == 3:
+                delay(0.256 * us)
+                self.dds_FORT.sw.off()  ### FORT_OFF lead 3: release 3 us before the MW opens
+                delay(0.504 * us)
+                self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+                delay(1.24 * us)
+            elif lead_us == 5:
+                self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+                delay(2 * us)
+            else:
+                self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+                delay(1 * us)
+                self.dds_FORT.sw.off()  ### FORT_OFF lead 1: release 1 us before the MW opens
+                delay(1 * us)
+
+            self.ttl_microwave_switch.off()
+            delay(self.t_microwave_pulse)
+            self.ttl_microwave_switch.on()
+            delay(1 * us)
+            ### FORT back at MW-open + max(t_microwave_pulse + 1 us, t_FORT_drop): one restore instant per run
+            if self.t_FORT_drop > self.t_microwave_pulse + 1 * us:
+                delay(self.t_FORT_drop - self.t_microwave_pulse - 1 * us)
+            self.dds_FORT.sw.on()  ### recapture at science
+            delay(1 * us)
+
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+            delay(2 * us)
+
+        if self.t_blowaway > 0.0:
+            self.core_dma.playback_handle(ba_dma_handle)
+
+        delay(5*us)
+        ### Restore feedback amplitudes while RF switches are off
+        self.dds_AOM_A5.set(frequency=self.AOM_A5_freq, amplitude=self.stabilizer_AOM_A5.amplitude)
+        self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self.stabilizer_AOM_A6.amplitude)
+
+        second_shot(self)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+        self.dds_AOM_A6.sw.off()
+
+        end_measurement(self)
+        delay(5 * ms)  ### hopefully to avoid underflow.
+
+    delay(1 * ms)
+    self.dds_microwaves.sw.off()
+    self.dds_FORT.sw.off()
+
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)

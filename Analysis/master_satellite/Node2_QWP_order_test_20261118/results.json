@@ -1,0 +1,2611 @@
+{
+ "generated": "2026-11-18 17:01:18",
+ "inputs": {
+  "state": "C:\\Users\\QC\\AppData\\Local\\Temp\\claude\\C--Networking-Experiment-artiq-codes-artiq-master-repository-qn-artiq-routines\\c8a42923-42fb-43f2-96fb-ed86e1cbbf04\\scratchpad\\p20\\state.json",
+  "monitor": "C:\\Users\\QC\\AppData\\Local\\Temp\\claude\\C--Networking-Experiment-artiq-codes-artiq-master-repository-qn-artiq-routines\\c8a42923-42fb-43f2-96fb-ed86e1cbbf04\\scratchpad\\p20\\monitor.jsonl",
+  "monitor_events": 75,
+  "monitor_unparsable_lines": 0,
+  "h5": {
+   "A": "C:/Networking Experiment/artiq codes/artiq-master/results\\2026-11-18\\15\\000041434-GeneralVariableScan_master_satellite_single_node.h5",
+   "B": "C:/Networking Experiment/artiq codes/artiq-master/results\\2026-11-18\\16\\000041437-GeneralVariableScan_master_satellite_single_node.h5"
+  },
+  "rids": {
+   "A": 41434,
+   "B": 41437
+  }
+ },
+ "skipped": [],
+ "problems": {
+  "A": [],
+  "B": []
+ },
+ "design": {
+  "abba_as_registered": true,
+  "qwp_orders": {
+   "A": [
+    193.0,
+    196.0,
+    196.0,
+    193.0
+   ],
+   "B": [
+    196.0,
+    193.0,
+    193.0,
+    196.0
+   ]
+  },
+  "n_per_block": {
+   "A": 50,
+   "B": 50
+  },
+  "skipped_points": {
+   "A": [],
+   "B": []
+  },
+  "herald_layout_ok": true,
+  "herald_layout_problems": []
+ },
+ "title": "Node2 Z parity at HWP 22.8: QWP 193 vs 196, ABBA order test",
+ "subtitle": "parity_11 single-node, blocks of 50 heralds; RIDs A 41434, B 41437",
+ "blocks": [
+  {
+   "global_order": 1,
+   "label": "A1",
+   "scan": "A",
+   "position": 1,
+   "point": 0,
+   "rid": 41434,
+   "qwp": 193.0,
+   "hwp": 22.8,
+   "n": 50,
+   "k_plus": 45,
+   "E": 0.8,
+   "SE": 0.08485281374238568,
+   "cp68": [
+    0.6766220515394319,
+    0.8846826835727848
+   ],
+   "cp95": [
+    0.5637292671315945,
+    0.9334498128219555
+   ],
+   "dark_fraction": 0.4,
+   "counts": {
+    "heralds": 50,
+    "correlated_y_plus": 45,
+    "anticorrelated_y_minus": 5,
+    "H": 23,
+    "V": 27,
+    "dark": 20,
+    "bright": 30,
+    "HV_x_parity": {
+     "H_dark": 19,
+     "H_bright": 4,
+     "V_dark": 1,
+     "V_bright": 26
+    },
+    "detectors": {
+     "SPCM0": 12,
+     "SPCM1": 16,
+     "SPCM0_OtherNode": 11,
+     "SPCM1_OtherNode": 11
+    },
+    "detector_pairs": {
+     "port1_H1V1": 28,
+     "port2_H2V2": 22
+    },
+    "detector_pairs_note": "beam-splitter output ports, not nodes (every photon here is Node2's): port 1 = H1 SPCM0 + V1 SPCM1, port 2 = H2 SPCM0_OtherNode + V2 SPCM1_OtherNode",
+    "detector_x_parity": {
+     "SPCM0_dark": 10,
+     "SPCM0_bright": 2,
+     "SPCM1_dark": 1,
+     "SPCM1_bright": 15,
+     "SPCM0_OtherNode_dark": 9,
+     "SPCM0_OtherNode_bright": 2,
+     "SPCM1_OtherNode_dark": 0,
+     "SPCM1_OtherNode_bright": 11
+    },
+    "invalid_herald_rows": 0,
+    "passes": 2886,
+    "excitation_cycles": 2886,
+    "first_shot_confirm_tries": 3012,
+    "passes_with_confirm_retry": 112,
+    "atom_loads": 244,
+    "first_check_loads": 38,
+    "new_atom_loads": 206,
+    "atom_check_entries": 488,
+    "atom_loads_note": "atom_loads = loader records (Atom_loading_time entries); first_check_loads = found at the loader's first 10 ms check (loaded == not-loaded counts): mostly an atom still trapped from the previous pass, since parity_11 calls the loader on every pass until the point's first herald; new_atom_loads = the rest (passes_per_new_atom uses these)"
+   },
+   "diagnostics": {
+    "mean_parity_RO_counts_bright": 223.8,
+    "mean_parity_RO_counts_dark": 85.6,
+    "underflow_retries_this_point": 0,
+    "heralds_per_pass": 0.017325017325017324,
+    "RO1_bright_fraction": 1.0,
+    "RO2_bright_fraction": 0.975051975051975,
+    "mean_atom_loading_time_s": 0.37930373862295086,
+    "passes_per_load": 11.827868852459016,
+    "passes_per_new_atom": 14.009708737864077
+   },
+   "wall_clock": {
+    "start": 1795037438.647868,
+    "start_iso": "2026-11-18 15:30:38",
+    "start_source": "monitor: first event of the run (point 0 starts at the run start)",
+    "end": 1795037698.830768,
+    "end_iso": "2026-11-18 15:34:58",
+    "end_source": "monitor: next point-change event",
+    "duration_s": 260.1829001903534,
+    "cpu_percent_mean": 22.949151539103294,
+    "cpu_percent_max": 38.3,
+    "cpu_samples": 11,
+    "cpu_note": "system-wide psutil.cpu_percent of the lab PC (all processes), not the worker's own load"
+   },
+   "bounds": {
+    "passes": [
+     0,
+     2886
+    ],
+    "passes_exact": true,
+    "loads": [
+     0,
+     244
+    ],
+    "loads_exact": true,
+    "heralds": [
+     0,
+     50
+    ],
+    "heralds_exact": true
+   }
+  },
+  {
+   "global_order": 2,
+   "label": "A2",
+   "scan": "A",
+   "position": 2,
+   "point": 1,
+   "rid": 41434,
+   "qwp": 196.0,
+   "hwp": 22.8,
+   "n": 50,
+   "k_plus": 48,
+   "E": 0.92,
+   "SE": 0.05542562584220407,
+   "cp68": [
+    0.8198087411378814,
+    0.9714349392781454
+   ],
+   "cp95": [
+    0.7257247487920644,
+    0.9902371331476716
+   ],
+   "dark_fraction": 0.52,
+   "counts": {
+    "heralds": 50,
+    "correlated_y_plus": 48,
+    "anticorrelated_y_minus": 2,
+    "H": 28,
+    "V": 22,
+    "dark": 26,
+    "bright": 24,
+    "HV_x_parity": {
+     "H_dark": 26,
+     "H_bright": 2,
+     "V_dark": 0,
+     "V_bright": 22
+    },
+    "detectors": {
+     "SPCM0": 14,
+     "SPCM1": 10,
+     "SPCM0_OtherNode": 14,
+     "SPCM1_OtherNode": 12
+    },
+    "detector_pairs": {
+     "port1_H1V1": 24,
+     "port2_H2V2": 26
+    },
+    "detector_pairs_note": "beam-splitter output ports, not nodes (every photon here is Node2's): port 1 = H1 SPCM0 + V1 SPCM1, port 2 = H2 SPCM0_OtherNode + V2 SPCM1_OtherNode",
+    "detector_x_parity": {
+     "SPCM0_dark": 13,
+     "SPCM0_bright": 1,
+     "SPCM1_dark": 0,
+     "SPCM1_bright": 10,
+     "SPCM0_OtherNode_dark": 13,
+     "SPCM0_OtherNode_bright": 1,
+     "SPCM1_OtherNode_dark": 0,
+     "SPCM1_OtherNode_bright": 12
+    },
+    "invalid_herald_rows": 0,
+    "passes": 2680,
+    "excitation_cycles": 2680,
+    "first_shot_confirm_tries": 2793,
+    "passes_with_confirm_retry": 102,
+    "atom_loads": 188,
+    "first_check_loads": 9,
+    "new_atom_loads": 179,
+    "atom_check_entries": 376,
+    "atom_loads_note": "atom_loads = loader records (Atom_loading_time entries); first_check_loads = found at the loader's first 10 ms check (loaded == not-loaded counts): mostly an atom still trapped from the previous pass, since parity_11 calls the loader on every pass until the point's first herald; new_atom_loads = the rest (passes_per_new_atom uses these)"
+   },
+   "diagnostics": {
+    "mean_parity_RO_counts_bright": 228.91666666666666,
+    "mean_parity_RO_counts_dark": 91.23076923076923,
+    "underflow_retries_this_point": 0,
+    "heralds_per_pass": 0.018656716417910446,
+    "RO1_bright_fraction": 1.0,
+    "RO2_bright_fraction": 0.9768656716417911,
+    "mean_atom_loading_time_s": 0.4712438171489362,
+    "passes_per_load": 14.25531914893617,
+    "passes_per_new_atom": 14.972067039106145
+   },
+   "wall_clock": {
+    "start": 1795037698.830768,
+    "start_iso": "2026-11-18 15:34:58",
+    "start_source": "monitor: point-change event",
+    "end": 1795037960.4994657,
+    "end_iso": "2026-11-18 15:39:20",
+    "end_source": "monitor: next point-change event",
+    "duration_s": 261.6686975955963,
+    "cpu_percent_mean": 57.58911711954372,
+    "cpu_percent_max": 62.8,
+    "cpu_samples": 10,
+    "cpu_note": "system-wide psutil.cpu_percent of the lab PC (all processes), not the worker's own load"
+   },
+   "bounds": {
+    "passes": [
+     2886,
+     5566
+    ],
+    "passes_exact": true,
+    "loads": [
+     244,
+     432
+    ],
+    "loads_exact": true,
+    "heralds": [
+     50,
+     100
+    ],
+    "heralds_exact": true
+   }
+  },
+  {
+   "global_order": 3,
+   "label": "A3",
+   "scan": "A",
+   "position": 3,
+   "point": 2,
+   "rid": 41434,
+   "qwp": 196.0,
+   "hwp": 22.8,
+   "n": 50,
+   "k_plus": 47,
+   "E": 0.88,
+   "SE": 0.06717142249498666,
+   "cp68": [
+    0.7706547983996828,
+    0.9447294931145809
+   ],
+   "cp95": [
+    0.6690361067924528,
+    0.9749028243293321
+   ],
+   "dark_fraction": 0.58,
+   "counts": {
+    "heralds": 50,
+    "correlated_y_plus": 47,
+    "anticorrelated_y_minus": 3,
+    "H": 32,
+    "V": 18,
+    "dark": 29,
+    "bright": 21,
+    "HV_x_parity": {
+     "H_dark": 29,
+     "H_bright": 3,
+     "V_dark": 0,
+     "V_bright": 18
+    },
+    "detectors": {
+     "SPCM0": 22,
+     "SPCM1": 10,
+     "SPCM0_OtherNode": 10,
+     "SPCM1_OtherNode": 8
+    },
+    "detector_pairs": {
+     "port1_H1V1": 32,
+     "port2_H2V2": 18
+    },
+    "detector_pairs_note": "beam-splitter output ports, not nodes (every photon here is Node2's): port 1 = H1 SPCM0 + V1 SPCM1, port 2 = H2 SPCM0_OtherNode + V2 SPCM1_OtherNode",
+    "detector_x_parity": {
+     "SPCM0_dark": 20,
+     "SPCM0_bright": 2,
+     "SPCM1_dark": 0,
+     "SPCM1_bright": 10,
+     "SPCM0_OtherNode_dark": 9,
+     "SPCM0_OtherNode_bright": 1,
+     "SPCM1_OtherNode_dark": 0,
+     "SPCM1_OtherNode_bright": 8
+    },
+    "invalid_herald_rows": 0,
+    "passes": 2462,
+    "excitation_cycles": 2462,
+    "first_shot_confirm_tries": 2568,
+    "passes_with_confirm_retry": 88,
+    "atom_loads": 227,
+    "first_check_loads": 46,
+    "new_atom_loads": 181,
+    "atom_check_entries": 454,
+    "atom_loads_note": "atom_loads = loader records (Atom_loading_time entries); first_check_loads = found at the loader's first 10 ms check (loaded == not-loaded counts): mostly an atom still trapped from the previous pass, since parity_11 calls the loader on every pass until the point's first herald; new_atom_loads = the rest (passes_per_new_atom uses these)"
+   },
+   "diagnostics": {
+    "mean_parity_RO_counts_bright": 217.1904761904762,
+    "mean_parity_RO_counts_dark": 88.89655172413794,
+    "underflow_retries_this_point": 0,
+    "heralds_per_pass": 0.020308692120227456,
+    "RO1_bright_fraction": 1.0,
+    "RO2_bright_fraction": 0.9727863525588952,
+    "mean_atom_loading_time_s": 0.3948842182555066,
+    "passes_per_load": 10.845814977973568,
+    "passes_per_new_atom": 13.602209944751381
+   },
+   "wall_clock": {
+    "start": 1795037960.4994657,
+    "start_iso": "2026-11-18 15:39:20",
+    "start_source": "monitor: point-change event",
+    "end": 1795038226.7527466,
+    "end_iso": "2026-11-18 15:43:46",
+    "end_source": "monitor: next point-change event",
+    "duration_s": 266.253280878067,
+    "cpu_percent_mean": 60.33327095538429,
+    "cpu_percent_max": 68.7,
+    "cpu_samples": 9,
+    "cpu_note": "system-wide psutil.cpu_percent of the lab PC (all processes), not the worker's own load"
+   },
+   "bounds": {
+    "passes": [
+     5566,
+     8028
+    ],
+    "passes_exact": true,
+    "loads": [
+     432,
+     659
+    ],
+    "loads_exact": true,
+    "heralds": [
+     100,
+     150
+    ],
+    "heralds_exact": true
+   }
+  },
+  {
+   "global_order": 4,
+   "label": "A4",
+   "scan": "A",
+   "position": 4,
+   "point": 3,
+   "rid": 41434,
+   "qwp": 193.0,
+   "hwp": 22.8,
+   "n": 50,
+   "k_plus": 48,
+   "E": 0.92,
+   "SE": 0.05542562584220407,
+   "cp68": [
+    0.8198087411378814,
+    0.9714349392781454
+   ],
+   "cp95": [
+    0.7257247487920644,
+    0.9902371331476716
+   ],
+   "dark_fraction": 0.48,
+   "counts": {
+    "heralds": 50,
+    "correlated_y_plus": 48,
+    "anticorrelated_y_minus": 2,
+    "H": 26,
+    "V": 24,
+    "dark": 24,
+    "bright": 26,
+    "HV_x_parity": {
+     "H_dark": 24,
+     "H_bright": 2,
+     "V_dark": 0,
+     "V_bright": 24
+    },
+    "detectors": {
+     "SPCM0": 13,
+     "SPCM1": 15,
+     "SPCM0_OtherNode": 13,
+     "SPCM1_OtherNode": 9
+    },
+    "detector_pairs": {
+     "port1_H1V1": 28,
+     "port2_H2V2": 22
+    },
+    "detector_pairs_note": "beam-splitter output ports, not nodes (every photon here is Node2's): port 1 = H1 SPCM0 + V1 SPCM1, port 2 = H2 SPCM0_OtherNode + V2 SPCM1_OtherNode",
+    "detector_x_parity": {
+     "SPCM0_dark": 11,
+     "SPCM0_bright": 2,
+     "SPCM1_dark": 0,
+     "SPCM1_bright": 15,
+     "SPCM0_OtherNode_dark": 13,
+     "SPCM0_OtherNode_bright": 0,
+     "SPCM1_OtherNode_dark": 0,
+     "SPCM1_OtherNode_bright": 9
+    },
+    "invalid_herald_rows": 0,
+    "passes": 2697,
+    "excitation_cycles": 2697,
+    "first_shot_confirm_tries": 2788,
+    "passes_with_confirm_retry": 83,
+    "atom_loads": 162,
+    "first_check_loads": 3,
+    "new_atom_loads": 159,
+    "atom_check_entries": 324,
+    "atom_loads_note": "atom_loads = loader records (Atom_loading_time entries); first_check_loads = found at the loader's first 10 ms check (loaded == not-loaded counts): mostly an atom still trapped from the previous pass, since parity_11 calls the loader on every pass until the point's first herald; new_atom_loads = the rest (passes_per_new_atom uses these)"
+   },
+   "diagnostics": {
+    "mean_parity_RO_counts_bright": 229.07692307692307,
+    "mean_parity_RO_counts_dark": 97.16666666666667,
+    "underflow_retries_this_point": 0,
+    "heralds_per_pass": 0.01853911753800519,
+    "RO1_bright_fraction": 1.0,
+    "RO2_bright_fraction": 0.9755283648498332,
+    "mean_atom_loading_time_s": 0.32858209427160495,
+    "passes_per_load": 16.64814814814815,
+    "passes_per_new_atom": 16.962264150943398
+   },
+   "wall_clock": {
+    "start": 1795038226.7527466,
+    "start_iso": "2026-11-18 15:43:46",
+    "start_source": "monitor: point-change event",
+    "end": 1795038452.4465122,
+    "end_iso": "2026-11-18 15:47:32",
+    "end_source": "h5 file mtime (the run wrote it after its last point); the earlier of h5 mtime and left_schedule, an upper bound (the last herald came before)",
+    "duration_s": 225.6937656402588,
+    "cpu_percent_mean": 60.53567424670469,
+    "cpu_percent_max": 62.6,
+    "cpu_samples": 8,
+    "cpu_note": "system-wide psutil.cpu_percent of the lab PC (all processes), not the worker's own load"
+   },
+   "bounds": {
+    "passes": [
+     8028,
+     10725
+    ],
+    "passes_exact": true,
+    "loads": [
+     659,
+     821
+    ],
+    "loads_exact": true,
+    "heralds": [
+     150,
+     200
+    ],
+    "heralds_exact": true
+   }
+  },
+  {
+   "global_order": 5,
+   "label": "B1",
+   "scan": "B",
+   "position": 1,
+   "point": 0,
+   "rid": 41437,
+   "qwp": 196.0,
+   "hwp": 22.8,
+   "n": 50,
+   "k_plus": 46,
+   "E": 0.84,
+   "SE": 0.07673330437300352,
+   "cp68": [
+    0.7230738621134711,
+    0.915502924054171
+   ],
+   "cp95": [
+    0.615314432808074,
+    0.9555440726901407
+   ],
+   "dark_fraction": 0.56,
+   "counts": {
+    "heralds": 50,
+    "correlated_y_plus": 46,
+    "anticorrelated_y_minus": 4,
+    "H": 28,
+    "V": 22,
+    "dark": 28,
+    "bright": 22,
+    "HV_x_parity": {
+     "H_dark": 26,
+     "H_bright": 2,
+     "V_dark": 2,
+     "V_bright": 20
+    },
+    "detectors": {
+     "SPCM0": 13,
+     "SPCM1": 8,
+     "SPCM0_OtherNode": 15,
+     "SPCM1_OtherNode": 14
+    },
+    "detector_pairs": {
+     "port1_H1V1": 21,
+     "port2_H2V2": 29
+    },
+    "detector_pairs_note": "beam-splitter output ports, not nodes (every photon here is Node2's): port 1 = H1 SPCM0 + V1 SPCM1, port 2 = H2 SPCM0_OtherNode + V2 SPCM1_OtherNode",
+    "detector_x_parity": {
+     "SPCM0_dark": 11,
+     "SPCM0_bright": 2,
+     "SPCM1_dark": 1,
+     "SPCM1_bright": 7,
+     "SPCM0_OtherNode_dark": 15,
+     "SPCM0_OtherNode_bright": 0,
+     "SPCM1_OtherNode_dark": 1,
+     "SPCM1_OtherNode_bright": 13
+    },
+    "invalid_herald_rows": 0,
+    "passes": 2596,
+    "excitation_cycles": 2596,
+    "first_shot_confirm_tries": 2701,
+    "passes_with_confirm_retry": 91,
+    "atom_loads": 216,
+    "first_check_loads": 44,
+    "new_atom_loads": 172,
+    "atom_check_entries": 432,
+    "atom_loads_note": "atom_loads = loader records (Atom_loading_time entries); first_check_loads = found at the loader's first 10 ms check (loaded == not-loaded counts): mostly an atom still trapped from the previous pass, since parity_11 calls the loader on every pass until the point's first herald; new_atom_loads = the rest (passes_per_new_atom uses these)"
+   },
+   "diagnostics": {
+    "mean_parity_RO_counts_bright": 219.8181818181818,
+    "mean_parity_RO_counts_dark": 87.71428571428571,
+    "underflow_retries_this_point": 0,
+    "heralds_per_pass": 0.01926040061633282,
+    "RO1_bright_fraction": 1.0,
+    "RO2_bright_fraction": 0.9745762711864406,
+    "mean_atom_loading_time_s": 0.17745787037037036,
+    "passes_per_load": 12.018518518518519,
+    "passes_per_new_atom": 15.093023255813954
+   },
+   "wall_clock": {
+    "start": 1795039591.6959622,
+    "start_iso": "2026-11-18 16:06:31",
+    "start_source": "monitor: first event of the run (point 0 starts at the run start)",
+    "end": 1795039833.023558,
+    "end_iso": "2026-11-18 16:10:33",
+    "end_source": "monitor: next point-change event",
+    "duration_s": 241.3275957107544,
+    "cpu_percent_mean": 61.09965461850326,
+    "cpu_percent_max": 73.6,
+    "cpu_samples": 10,
+    "cpu_note": "system-wide psutil.cpu_percent of the lab PC (all processes), not the worker's own load"
+   },
+   "bounds": {
+    "passes": [
+     0,
+     2596
+    ],
+    "passes_exact": true,
+    "loads": [
+     0,
+     216
+    ],
+    "loads_exact": true,
+    "heralds": [
+     0,
+     50
+    ],
+    "heralds_exact": true
+   }
+  },
+  {
+   "global_order": 6,
+   "label": "B2",
+   "scan": "B",
+   "position": 2,
+   "point": 1,
+   "rid": 41437,
+   "qwp": 193.0,
+   "hwp": 22.8,
+   "n": 50,
+   "k_plus": 46,
+   "E": 0.84,
+   "SE": 0.07673330437300352,
+   "cp68": [
+    0.7230738621134711,
+    0.915502924054171
+   ],
+   "cp95": [
+    0.615314432808074,
+    0.9555440726901407
+   ],
+   "dark_fraction": 0.66,
+   "counts": {
+    "heralds": 50,
+    "correlated_y_plus": 46,
+    "anticorrelated_y_minus": 4,
+    "H": 33,
+    "V": 17,
+    "dark": 33,
+    "bright": 17,
+    "HV_x_parity": {
+     "H_dark": 31,
+     "H_bright": 2,
+     "V_dark": 2,
+     "V_bright": 15
+    },
+    "detectors": {
+     "SPCM0": 19,
+     "SPCM1": 10,
+     "SPCM0_OtherNode": 14,
+     "SPCM1_OtherNode": 7
+    },
+    "detector_pairs": {
+     "port1_H1V1": 29,
+     "port2_H2V2": 21
+    },
+    "detector_pairs_note": "beam-splitter output ports, not nodes (every photon here is Node2's): port 1 = H1 SPCM0 + V1 SPCM1, port 2 = H2 SPCM0_OtherNode + V2 SPCM1_OtherNode",
+    "detector_x_parity": {
+     "SPCM0_dark": 18,
+     "SPCM0_bright": 1,
+     "SPCM1_dark": 1,
+     "SPCM1_bright": 9,
+     "SPCM0_OtherNode_dark": 13,
+     "SPCM0_OtherNode_bright": 1,
+     "SPCM1_OtherNode_dark": 1,
+     "SPCM1_OtherNode_bright": 6
+    },
+    "invalid_herald_rows": 0,
+    "passes": 2399,
+    "excitation_cycles": 2399,
+    "first_shot_confirm_tries": 2524,
+    "passes_with_confirm_retry": 104,
+    "atom_loads": 239,
+    "first_check_loads": 39,
+    "new_atom_loads": 200,
+    "atom_check_entries": 478,
+    "atom_loads_note": "atom_loads = loader records (Atom_loading_time entries); first_check_loads = found at the loader's first 10 ms check (loaded == not-loaded counts): mostly an atom still trapped from the previous pass, since parity_11 calls the loader on every pass until the point's first herald; new_atom_loads = the rest (passes_per_new_atom uses these)"
+   },
+   "diagnostics": {
+    "mean_parity_RO_counts_bright": 219.11764705882354,
+    "mean_parity_RO_counts_dark": 89.21212121212122,
+    "underflow_retries_this_point": 0,
+    "heralds_per_pass": 0.020842017507294707,
+    "RO1_bright_fraction": 1.0,
+    "RO2_bright_fraction": 0.9716548561900792,
+    "mean_atom_loading_time_s": 0.17315230125523015,
+    "passes_per_load": 10.03765690376569,
+    "passes_per_new_atom": 11.995
+   },
+   "wall_clock": {
+    "start": 1795039833.023558,
+    "start_iso": "2026-11-18 16:10:33",
+    "start_source": "monitor: point-change event",
+    "end": 1795040043.7315493,
+    "end_iso": "2026-11-18 16:14:03",
+    "end_source": "monitor: next point-change event",
+    "duration_s": 210.70799136161804,
+    "cpu_percent_mean": 56.11129432332715,
+    "cpu_percent_max": 63.0,
+    "cpu_samples": 8,
+    "cpu_note": "system-wide psutil.cpu_percent of the lab PC (all processes), not the worker's own load"
+   },
+   "bounds": {
+    "passes": [
+     2596,
+     4995
+    ],
+    "passes_exact": true,
+    "loads": [
+     216,
+     455
+    ],
+    "loads_exact": true,
+    "heralds": [
+     50,
+     100
+    ],
+    "heralds_exact": true
+   }
+  },
+  {
+   "global_order": 7,
+   "label": "B3",
+   "scan": "B",
+   "position": 3,
+   "point": 2,
+   "rid": 41437,
+   "qwp": 193.0,
+   "hwp": 22.8,
+   "n": 50,
+   "k_plus": 47,
+   "E": 0.88,
+   "SE": 0.06717142249498666,
+   "cp68": [
+    0.7706547983996828,
+    0.9447294931145809
+   ],
+   "cp95": [
+    0.6690361067924528,
+    0.9749028243293321
+   ],
+   "dark_fraction": 0.54,
+   "counts": {
+    "heralds": 50,
+    "correlated_y_plus": 47,
+    "anticorrelated_y_minus": 3,
+    "H": 28,
+    "V": 22,
+    "dark": 27,
+    "bright": 23,
+    "HV_x_parity": {
+     "H_dark": 26,
+     "H_bright": 2,
+     "V_dark": 1,
+     "V_bright": 21
+    },
+    "detectors": {
+     "SPCM0": 13,
+     "SPCM1": 12,
+     "SPCM0_OtherNode": 15,
+     "SPCM1_OtherNode": 10
+    },
+    "detector_pairs": {
+     "port1_H1V1": 25,
+     "port2_H2V2": 25
+    },
+    "detector_pairs_note": "beam-splitter output ports, not nodes (every photon here is Node2's): port 1 = H1 SPCM0 + V1 SPCM1, port 2 = H2 SPCM0_OtherNode + V2 SPCM1_OtherNode",
+    "detector_x_parity": {
+     "SPCM0_dark": 13,
+     "SPCM0_bright": 0,
+     "SPCM1_dark": 0,
+     "SPCM1_bright": 12,
+     "SPCM0_OtherNode_dark": 13,
+     "SPCM0_OtherNode_bright": 2,
+     "SPCM1_OtherNode_dark": 1,
+     "SPCM1_OtherNode_bright": 9
+    },
+    "invalid_herald_rows": 0,
+    "passes": 2111,
+    "excitation_cycles": 2111,
+    "first_shot_confirm_tries": 2194,
+    "passes_with_confirm_retry": 78,
+    "atom_loads": 150,
+    "first_check_loads": 13,
+    "new_atom_loads": 137,
+    "atom_check_entries": 300,
+    "atom_loads_note": "atom_loads = loader records (Atom_loading_time entries); first_check_loads = found at the loader's first 10 ms check (loaded == not-loaded counts): mostly an atom still trapped from the previous pass, since parity_11 calls the loader on every pass until the point's first herald; new_atom_loads = the rest (passes_per_new_atom uses these)"
+   },
+   "diagnostics": {
+    "mean_parity_RO_counts_bright": 217.65217391304347,
+    "mean_parity_RO_counts_dark": 85.51851851851852,
+    "underflow_retries_this_point": 0,
+    "heralds_per_pass": 0.023685457129322594,
+    "RO1_bright_fraction": 1.0,
+    "RO2_bright_fraction": 0.9744197063003316,
+    "mean_atom_loading_time_s": 0.2882193333333333,
+    "passes_per_load": 14.073333333333334,
+    "passes_per_new_atom": 15.408759124087592
+   },
+   "wall_clock": {
+    "start": 1795040043.7315493,
+    "start_iso": "2026-11-18 16:14:03",
+    "start_source": "monitor: point-change event",
+    "end": 1795040233.6652617,
+    "end_iso": "2026-11-18 16:17:13",
+    "end_source": "monitor: next point-change event",
+    "duration_s": 189.9337124824524,
+    "cpu_percent_mean": 55.99370872125597,
+    "cpu_percent_max": 63.1,
+    "cpu_samples": 8,
+    "cpu_note": "system-wide psutil.cpu_percent of the lab PC (all processes), not the worker's own load"
+   },
+   "bounds": {
+    "passes": [
+     4995,
+     7106
+    ],
+    "passes_exact": true,
+    "loads": [
+     455,
+     605
+    ],
+    "loads_exact": true,
+    "heralds": [
+     100,
+     150
+    ],
+    "heralds_exact": true
+   }
+  },
+  {
+   "global_order": 8,
+   "label": "B4",
+   "scan": "B",
+   "position": 4,
+   "point": 3,
+   "rid": 41437,
+   "qwp": 196.0,
+   "hwp": 22.8,
+   "n": 50,
+   "k_plus": 48,
+   "E": 0.92,
+   "SE": 0.05542562584220407,
+   "cp68": [
+    0.8198087411378814,
+    0.9714349392781454
+   ],
+   "cp95": [
+    0.7257247487920644,
+    0.9902371331476716
+   ],
+   "dark_fraction": 0.66,
+   "counts": {
+    "heralds": 50,
+    "correlated_y_plus": 48,
+    "anticorrelated_y_minus": 2,
+    "H": 31,
+    "V": 19,
+    "dark": 33,
+    "bright": 17,
+    "HV_x_parity": {
+     "H_dark": 31,
+     "H_bright": 0,
+     "V_dark": 2,
+     "V_bright": 17
+    },
+    "detectors": {
+     "SPCM0": 16,
+     "SPCM1": 6,
+     "SPCM0_OtherNode": 15,
+     "SPCM1_OtherNode": 13
+    },
+    "detector_pairs": {
+     "port1_H1V1": 22,
+     "port2_H2V2": 28
+    },
+    "detector_pairs_note": "beam-splitter output ports, not nodes (every photon here is Node2's): port 1 = H1 SPCM0 + V1 SPCM1, port 2 = H2 SPCM0_OtherNode + V2 SPCM1_OtherNode",
+    "detector_x_parity": {
+     "SPCM0_dark": 16,
+     "SPCM0_bright": 0,
+     "SPCM1_dark": 0,
+     "SPCM1_bright": 6,
+     "SPCM0_OtherNode_dark": 15,
+     "SPCM0_OtherNode_bright": 0,
+     "SPCM1_OtherNode_dark": 2,
+     "SPCM1_OtherNode_bright": 11
+    },
+    "invalid_herald_rows": 0,
+    "passes": 2489,
+    "excitation_cycles": 2489,
+    "first_shot_confirm_tries": 2602,
+    "passes_with_confirm_retry": 101,
+    "atom_loads": 195,
+    "first_check_loads": 10,
+    "new_atom_loads": 185,
+    "atom_check_entries": 390,
+    "atom_loads_note": "atom_loads = loader records (Atom_loading_time entries); first_check_loads = found at the loader's first 10 ms check (loaded == not-loaded counts): mostly an atom still trapped from the previous pass, since parity_11 calls the loader on every pass until the point's first herald; new_atom_loads = the rest (passes_per_new_atom uses these)"
+   },
+   "diagnostics": {
+    "mean_parity_RO_counts_bright": 214.05882352941177,
+    "mean_parity_RO_counts_dark": 84.21212121212122,
+    "underflow_retries_this_point": 0,
+    "heralds_per_pass": 0.020088388911209322,
+    "RO1_bright_fraction": 1.0,
+    "RO2_bright_fraction": 0.9690638810767377,
+    "mean_atom_loading_time_s": 0.3165086455384616,
+    "passes_per_load": 12.764102564102565,
+    "passes_per_new_atom": 13.454054054054055
+   },
+   "wall_clock": {
+    "start": 1795040233.6652617,
+    "start_iso": "2026-11-18 16:17:13",
+    "start_source": "monitor: point-change event",
+    "end": 1795040452.6962821,
+    "end_iso": "2026-11-18 16:20:52",
+    "end_source": "h5 file mtime (the run wrote it after its last point); the earlier of h5 mtime and left_schedule, an upper bound (the last herald came before)",
+    "duration_s": 219.03102040290833,
+    "cpu_percent_mean": 56.23219011212489,
+    "cpu_percent_max": 64.4,
+    "cpu_samples": 7,
+    "cpu_note": "system-wide psutil.cpu_percent of the lab PC (all processes), not the worker's own load"
+   },
+   "bounds": {
+    "passes": [
+     7106,
+     9595
+    ],
+    "passes_exact": true,
+    "loads": [
+     605,
+     800
+    ],
+    "loads_exact": true,
+    "heralds": [
+     150,
+     200
+    ],
+    "heralds_exact": true
+   }
+  }
+ ],
+ "boundaries": {
+  "A": {
+   "passes": {
+    "0": {
+     "value": 0,
+     "exact": true,
+     "method": "run start",
+     "why_approx": []
+    },
+    "1": {
+     "value": 2886,
+     "exact": true,
+     "method": "monitor 2026-11-18 15:34:58: len(AllSPCMs_RO1) 2887 - len(AllSPCMs_RO1_current_iteration) 1",
+     "why_approx": [],
+     "snapshot": {
+      "AllSPCMs_RO1": 2887,
+      "AllSPCMs_RO1_current_iteration": 1,
+      "n_excitation_cycles": 2887,
+      "n_first_shot_confirm_tries": 2887
+     }
+    },
+    "2": {
+     "value": 5566,
+     "exact": true,
+     "method": "monitor 2026-11-18 15:39:20: len(AllSPCMs_RO1) 5567 - len(AllSPCMs_RO1_current_iteration) 1",
+     "why_approx": [],
+     "snapshot": {
+      "AllSPCMs_RO1": 5567,
+      "AllSPCMs_RO1_current_iteration": 1,
+      "n_excitation_cycles": 5567,
+      "n_first_shot_confirm_tries": 5567
+     }
+    },
+    "3": {
+     "value": 8028,
+     "exact": true,
+     "method": "monitor 2026-11-18 15:43:46: len(AllSPCMs_RO1) 8029 - len(AllSPCMs_RO1_current_iteration) 1; final file: len(AllSPCMs_RO1) - len(AllSPCMs_RO1_current_iteration) = 8028",
+     "why_approx": [],
+     "snapshot": {
+      "AllSPCMs_RO1": 8029,
+      "AllSPCMs_RO1_current_iteration": 1,
+      "n_excitation_cycles": 8029,
+      "n_first_shot_confirm_tries": 8029
+     },
+     "monitor_value": 8028,
+     "monitor_exact": true
+    },
+    "4": {
+     "value": 10725,
+     "exact": true,
+     "method": "run end",
+     "why_approx": []
+    }
+   },
+   "loads": {
+    "0": {
+     "value": 0,
+     "exact": true,
+     "method": "run start",
+     "why_approx": []
+    },
+    "1": {
+     "value": 244,
+     "exact": true,
+     "method": "monitor 2026-11-18 15:34:58: len(atom_loading_wall_clock) - 1 = 244; largest gap in loads [242, 246] is 13.15 s before load 244",
+     "why_approx": [],
+     "gap_s": 13.145006392,
+     "snapshot_candidate": 244
+    },
+    "2": {
+     "value": 432,
+     "exact": true,
+     "method": "monitor 2026-11-18 15:39:20: len(atom_loading_wall_clock) - 1 = 432; largest gap in loads [430, 434] is 28.79 s before load 432",
+     "why_approx": [],
+     "gap_s": 28.79435188,
+     "snapshot_candidate": 432
+    },
+    "3": {
+     "value": 659,
+     "exact": true,
+     "method": "monitor 2026-11-18 15:43:46: len(atom_loading_wall_clock) - 1 = 659; largest gap in loads [657, 661] is 36.26 s before load 659",
+     "why_approx": [],
+     "gap_s": 36.258715952,
+     "snapshot_candidate": 659
+    },
+    "4": {
+     "value": 821,
+     "exact": true,
+     "method": "run end",
+     "why_approx": []
+    }
+   },
+   "heralds_monitor_check": {
+    "1": {
+     "parity_RO_rows": 50,
+     "angle_rows": 50,
+     "expected": 50,
+     "agree": true
+    },
+    "2": {
+     "parity_RO_rows": 100,
+     "angle_rows": 100,
+     "expected": 100,
+     "agree": true
+    },
+    "3": {
+     "parity_RO_rows": 150,
+     "angle_rows": 150,
+     "expected": 150,
+     "agree": true
+    }
+   }
+  },
+  "B": {
+   "passes": {
+    "0": {
+     "value": 0,
+     "exact": true,
+     "method": "run start",
+     "why_approx": []
+    },
+    "1": {
+     "value": 2596,
+     "exact": true,
+     "method": "monitor 2026-11-18 16:10:33: len(AllSPCMs_RO1) 2597 - len(AllSPCMs_RO1_current_iteration) 1",
+     "why_approx": [],
+     "snapshot": {
+      "AllSPCMs_RO1": 2597,
+      "AllSPCMs_RO1_current_iteration": 1,
+      "n_excitation_cycles": 2597,
+      "n_first_shot_confirm_tries": 2597
+     }
+    },
+    "2": {
+     "value": 4995,
+     "exact": true,
+     "method": "monitor 2026-11-18 16:14:03: len(AllSPCMs_RO1) 4996 - len(AllSPCMs_RO1_current_iteration) 1",
+     "why_approx": [],
+     "snapshot": {
+      "AllSPCMs_RO1": 4996,
+      "AllSPCMs_RO1_current_iteration": 1,
+      "n_excitation_cycles": 4996,
+      "n_first_shot_confirm_tries": 4996
+     }
+    },
+    "3": {
+     "value": 7106,
+     "exact": true,
+     "method": "monitor 2026-11-18 16:17:13: len(AllSPCMs_RO1) 7107 - len(AllSPCMs_RO1_current_iteration) 1; final file: len(AllSPCMs_RO1) - len(AllSPCMs_RO1_current_iteration) = 7106",
+     "why_approx": [],
+     "snapshot": {
+      "AllSPCMs_RO1": 7107,
+      "AllSPCMs_RO1_current_iteration": 1,
+      "n_excitation_cycles": 7107,
+      "n_first_shot_confirm_tries": 7107
+     },
+     "monitor_value": 7106,
+     "monitor_exact": true
+    },
+    "4": {
+     "value": 9595,
+     "exact": true,
+     "method": "run end",
+     "why_approx": []
+    }
+   },
+   "loads": {
+    "0": {
+     "value": 0,
+     "exact": true,
+     "method": "run start",
+     "why_approx": []
+    },
+    "1": {
+     "value": 216,
+     "exact": true,
+     "method": "monitor 2026-11-18 16:10:33: len(atom_loading_wall_clock) - 1 = 216; largest gap in loads [214, 218] is 31.41 s before load 216",
+     "why_approx": [],
+     "gap_s": 31.414639256,
+     "snapshot_candidate": 216
+    },
+    "2": {
+     "value": 455,
+     "exact": true,
+     "method": "monitor 2026-11-18 16:14:03: len(atom_loading_wall_clock) - 1 = 455; largest gap in loads [453, 457] is 34.39 s before load 455",
+     "why_approx": [],
+     "gap_s": 34.389914752,
+     "snapshot_candidate": 455
+    },
+    "3": {
+     "value": 605,
+     "exact": true,
+     "method": "monitor 2026-11-18 16:17:13: len(atom_loading_wall_clock) - 1 = 605; largest gap in loads [603, 607] is 34.33 s before load 605",
+     "why_approx": [],
+     "gap_s": 34.327405816,
+     "snapshot_candidate": 605
+    },
+    "4": {
+     "value": 800,
+     "exact": true,
+     "method": "run end",
+     "why_approx": []
+    }
+   },
+   "heralds_monitor_check": {
+    "1": {
+     "parity_RO_rows": 50,
+     "angle_rows": 50,
+     "expected": 50,
+     "agree": true
+    },
+    "2": {
+     "parity_RO_rows": 100,
+     "angle_rows": 100,
+     "expected": 100,
+     "agree": true
+    },
+    "3": {
+     "parity_RO_rows": 150,
+     "angle_rows": 150,
+     "expected": 150,
+     "agree": true
+    }
+   }
+  }
+ },
+ "reconcile": {
+  "A": {
+   "heralds": {
+    "blocks": 200,
+    "file": 200,
+    "ok": true,
+    "kind": "independent",
+    "detail": "block heralds (n_measurements per point with data) vs the file's herald rows"
+   },
+   "passes": {
+    "blocks": 10725,
+    "file": 10725,
+    "expected": 10725,
+    "ok": true,
+    "kind": "by construction",
+    "detail": "sum of block passes vs the total (skipped points must hold no passes)"
+   },
+   "excitation_cycles": {
+    "blocks": 10725,
+    "file": 10725,
+    "expected": 10725,
+    "ok": true,
+    "kind": "by construction"
+   },
+   "first_shot_confirm_tries": {
+    "blocks": 11161,
+    "file": 11161,
+    "expected": 11161,
+    "ok": true,
+    "kind": "by construction"
+   },
+   "atom_loads": {
+    "blocks": 821,
+    "file": 821,
+    "expected": 821,
+    "ok": true,
+    "kind": "by construction"
+   },
+   "atom_check_two_per_load": {
+    "ok": true,
+    "kind": "independent",
+    "blocks": 1642,
+    "expected": 1642,
+    "detail": "AllSPCMs_atom_check_in_loading entries = 2 per load in the final file"
+   },
+   "passes_boundaries_ordered": {
+    "ok": true,
+    "kind": "independent",
+    "detail": "[0, 2886, 5566, 8028, 10725] within [0, 10725]"
+   },
+   "loads_boundaries_ordered": {
+    "ok": true,
+    "kind": "independent",
+    "detail": "[0, 244, 432, 659, 821] within [0, 821]"
+   },
+   "loads_within_confirm_try_bounds": {
+    "ok": true,
+    "kind": "independent",
+    "blocks": {
+     "A1": {
+      "loads": 244,
+      "lower": 198,
+      "upper": 3012,
+      "ok": true,
+      "passes": [
+       0,
+       2886
+      ],
+      "load_range": [
+       0,
+       244
+      ]
+     },
+     "A2": {
+      "loads": 188,
+      "lower": 175,
+      "upper": 2793,
+      "ok": true,
+      "passes": [
+       2886,
+       5566
+      ],
+      "load_range": [
+       244,
+       432
+      ]
+     },
+     "A3": {
+      "loads": 227,
+      "lower": 173,
+      "upper": 2568,
+      "ok": true,
+      "passes": [
+       5566,
+       8028
+      ],
+      "load_range": [
+       432,
+       659
+      ]
+     },
+     "A4": {
+      "loads": 162,
+      "lower": 158,
+      "upper": 2788,
+      "ok": true,
+      "passes": [
+       8028,
+       10725
+      ],
+      "load_range": [
+       659,
+       821
+      ]
+     }
+    },
+    "detail": "per block (or run of blocks between known boundaries): sum(confirm tries) - #(passes after a bright AllSPCMs_RO2, the first pass excluded) <= loads <= sum(confirm tries); the loader skips a load only on a bright previous RO2 once the point has a herald, and every confirm retry loads"
+   },
+   "snapshot_consistency": {
+    "ok": true,
+    "kind": "independent",
+    "points": {
+     "1": {
+      "n_excitation_cycles_eq_pass_boundary": true,
+      "confirm_tries_minus_pass_boundary_in_0_1": true,
+      "load_boundary_le_Atom_loading_time_le_plus_max_rounds": true,
+      "atom_check_entries_2_per_load_0_or_1_in_flight": true
+     },
+     "2": {
+      "n_excitation_cycles_eq_pass_boundary": true,
+      "confirm_tries_minus_pass_boundary_in_0_1": true,
+      "load_boundary_le_Atom_loading_time_le_plus_max_rounds": true,
+      "atom_check_entries_2_per_load_0_or_1_in_flight": true
+     },
+     "3": {
+      "n_excitation_cycles_eq_pass_boundary": true,
+      "confirm_tries_minus_pass_boundary_in_0_1": true,
+      "load_boundary_le_Atom_loading_time_le_plus_max_rounds": true,
+      "atom_check_entries_2_per_load_0_or_1_in_flight": true
+     }
+    },
+    "detail": "at each consistent snapshot with current_iteration at its seed: n_excitation_cycles = pass boundary, confirm tries = boundary or +1 (the next pass's confirm loop), boundary <= Atom_loading_time entries <= boundary + max_loading_rounds, 2 atom-check entries per load (+2 for a load in flight)"
+   },
+   "last_point_start_monitor_vs_final": {
+    "ok": true,
+    "kind": "independent",
+    "monitor": 8028,
+    "final": 8028,
+    "detail": "exact snapshot: equal; approx: the final value at most one above"
+   },
+   "heralds_at_point_changes": {
+    "ok": true,
+    "kind": "independent",
+    "detail": "herald rows in the master at each point change = n x (points with data before)"
+   },
+   "left_schedule_lengths": {
+    "ok": true,
+    "kind": "independent",
+    "differences": {},
+    "detail": "master lengths when the run left the schedule = the file's"
+   }
+  },
+  "B": {
+   "heralds": {
+    "blocks": 200,
+    "file": 200,
+    "ok": true,
+    "kind": "independent",
+    "detail": "block heralds (n_measurements per point with data) vs the file's herald rows"
+   },
+   "passes": {
+    "blocks": 9595,
+    "file": 9595,
+    "expected": 9595,
+    "ok": true,
+    "kind": "by construction",
+    "detail": "sum of block passes vs the total (skipped points must hold no passes)"
+   },
+   "excitation_cycles": {
+    "blocks": 9595,
+    "file": 9595,
+    "expected": 9595,
+    "ok": true,
+    "kind": "by construction"
+   },
+   "first_shot_confirm_tries": {
+    "blocks": 10021,
+    "file": 10021,
+    "expected": 10021,
+    "ok": true,
+    "kind": "by construction"
+   },
+   "atom_loads": {
+    "blocks": 800,
+    "file": 800,
+    "expected": 800,
+    "ok": true,
+    "kind": "by construction"
+   },
+   "atom_check_two_per_load": {
+    "ok": true,
+    "kind": "independent",
+    "blocks": 1600,
+    "expected": 1600,
+    "detail": "AllSPCMs_atom_check_in_loading entries = 2 per load in the final file"
+   },
+   "passes_boundaries_ordered": {
+    "ok": true,
+    "kind": "independent",
+    "detail": "[0, 2596, 4995, 7106, 9595] within [0, 9595]"
+   },
+   "loads_boundaries_ordered": {
+    "ok": true,
+    "kind": "independent",
+    "detail": "[0, 216, 455, 605, 800] within [0, 800]"
+   },
+   "loads_within_confirm_try_bounds": {
+    "ok": true,
+    "kind": "independent",
+    "blocks": {
+     "B1": {
+      "loads": 216,
+      "lower": 171,
+      "upper": 2701,
+      "ok": true,
+      "passes": [
+       0,
+       2596
+      ],
+      "load_range": [
+       0,
+       216
+      ]
+     },
+     "B2": {
+      "loads": 239,
+      "lower": 193,
+      "upper": 2524,
+      "ok": true,
+      "passes": [
+       2596,
+       4995
+      ],
+      "load_range": [
+       216,
+       455
+      ]
+     },
+     "B3": {
+      "loads": 150,
+      "lower": 138,
+      "upper": 2194,
+      "ok": true,
+      "passes": [
+       4995,
+       7106
+      ],
+      "load_range": [
+       455,
+       605
+      ]
+     },
+     "B4": {
+      "loads": 195,
+      "lower": 190,
+      "upper": 2602,
+      "ok": true,
+      "passes": [
+       7106,
+       9595
+      ],
+      "load_range": [
+       605,
+       800
+      ]
+     }
+    },
+    "detail": "per block (or run of blocks between known boundaries): sum(confirm tries) - #(passes after a bright AllSPCMs_RO2, the first pass excluded) <= loads <= sum(confirm tries); the loader skips a load only on a bright previous RO2 once the point has a herald, and every confirm retry loads"
+   },
+   "snapshot_consistency": {
+    "ok": true,
+    "kind": "independent",
+    "points": {
+     "1": {
+      "n_excitation_cycles_eq_pass_boundary": true,
+      "confirm_tries_minus_pass_boundary_in_0_1": true,
+      "load_boundary_le_Atom_loading_time_le_plus_max_rounds": true,
+      "atom_check_entries_2_per_load_0_or_1_in_flight": true
+     },
+     "2": {
+      "n_excitation_cycles_eq_pass_boundary": true,
+      "confirm_tries_minus_pass_boundary_in_0_1": true,
+      "load_boundary_le_Atom_loading_time_le_plus_max_rounds": true,
+      "atom_check_entries_2_per_load_0_or_1_in_flight": true
+     },
+     "3": {
+      "n_excitation_cycles_eq_pass_boundary": true,
+      "confirm_tries_minus_pass_boundary_in_0_1": true,
+      "load_boundary_le_Atom_loading_time_le_plus_max_rounds": true,
+      "atom_check_entries_2_per_load_0_or_1_in_flight": true
+     }
+    },
+    "detail": "at each consistent snapshot with current_iteration at its seed: n_excitation_cycles = pass boundary, confirm tries = boundary or +1 (the next pass's confirm loop), boundary <= Atom_loading_time entries <= boundary + max_loading_rounds, 2 atom-check entries per load (+2 for a load in flight)"
+   },
+   "last_point_start_monitor_vs_final": {
+    "ok": true,
+    "kind": "independent",
+    "monitor": 7106,
+    "final": 7106,
+    "detail": "exact snapshot: equal; approx: the final value at most one above"
+   },
+   "heralds_at_point_changes": {
+    "ok": true,
+    "kind": "independent",
+    "detail": "herald rows in the master at each point change = n x (points with data before)"
+   },
+   "left_schedule_lengths": {
+    "ok": true,
+    "kind": "independent",
+    "differences": {},
+    "detail": "master lengths when the run left the schedule = the file's"
+   }
+  }
+ },
+ "left_schedule_check": {
+  "A": {
+   "agree": true,
+   "reseeded_by_next_run": false,
+   "differences_master_vs_file": {},
+   "note": "the master's datasets right after the run left the schedule (another run may have re-seeded them)"
+  },
+  "B": {
+   "agree": true,
+   "reseeded_by_next_run": false,
+   "differences_master_vs_file": {},
+   "note": "the master's datasets right after the run left the schedule (another run may have re-seeded them)"
+  }
+ },
+ "context": [
+  {
+   "rid": 41430,
+   "point": 0,
+   "position": 1,
+   "scan_variable": "target_780_HWP",
+   "qwp": 196.0,
+   "hwp": 22.8,
+   "n": 100,
+   "k_plus": 96,
+   "E": 0.92,
+   "SE": 0.039191835884530846,
+   "dark_fraction": 0.59,
+   "f11": 339168000.0,
+   "run_start_iso": "2026-11-18 14:29:19"
+  },
+  {
+   "rid": 41430,
+   "point": 1,
+   "position": 2,
+   "scan_variable": "target_780_HWP",
+   "qwp": 196.0,
+   "hwp": 25.8,
+   "n": 100,
+   "k_plus": 94,
+   "E": 0.88,
+   "SE": 0.04749736834815167,
+   "dark_fraction": 0.6,
+   "f11": 339168000.0,
+   "run_start_iso": "2026-11-18 14:29:19"
+  },
+  {
+   "rid": 41430,
+   "point": 2,
+   "position": 3,
+   "scan_variable": "target_780_HWP",
+   "qwp": 196.0,
+   "hwp": 28.8,
+   "n": 100,
+   "k_plus": 87,
+   "E": 0.74,
+   "SE": 0.06726068688320094,
+   "dark_fraction": 0.57,
+   "f11": 339168000.0,
+   "run_start_iso": "2026-11-18 14:29:19"
+  },
+  {
+   "rid": 41431,
+   "point": 0,
+   "position": 1,
+   "scan_variable": "target_780_QWP",
+   "qwp": 193.0,
+   "hwp": 22.8,
+   "n": 100,
+   "k_plus": 97,
+   "E": 0.94,
+   "SE": 0.03411744421846397,
+   "dark_fraction": 0.57,
+   "f11": 339168000.0,
+   "run_start_iso": "2026-11-18 14:43:05"
+  },
+  {
+   "rid": 41431,
+   "point": 1,
+   "position": 2,
+   "scan_variable": "target_780_QWP",
+   "qwp": 196.0,
+   "hwp": 22.8,
+   "n": 100,
+   "k_plus": 86,
+   "E": 0.72,
+   "SE": 0.06939740629158989,
+   "dark_fraction": 0.57,
+   "f11": 339168000.0,
+   "run_start_iso": "2026-11-18 14:43:05"
+  },
+  {
+   "rid": 41431,
+   "point": 2,
+   "position": 3,
+   "scan_variable": "target_780_QWP",
+   "qwp": 199.0,
+   "hwp": 22.8,
+   "n": 100,
+   "k_plus": 87,
+   "E": 0.74,
+   "SE": 0.06726068688320094,
+   "dark_fraction": 0.58,
+   "f11": 339168000.0,
+   "run_start_iso": "2026-11-18 14:43:05"
+  }
+ ],
+ "stats": {
+  "contrasts": {
+   "QWP": {
+    "value": -0.03,
+    "se": 0.048228622207149976,
+    "z": -0.622037259765477,
+    "p": 0.5339173681084701,
+    "ci95": [
+     -0.12452809952601396,
+     0.06452809952601396
+    ],
+    "definition": "mean(E | QWP 193) - mean(E | QWP 196); each QWP once per position over A+B, so position effects cancel",
+    "coefficients": [
+     0.25,
+     -0.25,
+     -0.25,
+     0.25,
+     -0.25,
+     0.25,
+     0.25,
+     -0.25
+    ]
+   },
+   "QWP_within_A": {
+    "value": -0.03999999999999998,
+    "se": 0.06681317235396025,
+    "z": -0.5986843400892494,
+    "p": 0.5493834019199992,
+    "ci95": [
+     -0.17095381781376207,
+     0.0909538178137621
+    ],
+    "definition": "within scan A: mean(E | 193) - mean(E | 196)",
+    "coefficients": [
+     0.5,
+     -0.5,
+     -0.5,
+     0.5,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "QWP_within_B": {
+    "value": -0.020000000000000018,
+    "se": 0.06957010852370435,
+    "z": -0.28747978728803475,
+    "p": 0.7737449764627033,
+    "ci95": [
+     -0.15635741270646053,
+     0.1163574127064605
+    ],
+    "definition": "within scan B: mean(E | 193) - mean(E | 196)",
+    "coefficients": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -0.5,
+     0.5,
+     0.5,
+     -0.5
+    ]
+   },
+   "QWP_A_minus_B": {
+    "value": -0.019999999999999907,
+    "se": 0.09645724441429995,
+    "z": -0.20734575325515803,
+    "p": 0.8357398445209181,
+    "ci95": [
+     -0.20905619905202782,
+     0.169056199052028
+    ],
+    "definition": "consistency: (193-196 in A) - (193-196 in B)",
+    "coefficients": [
+     0.5,
+     -0.5,
+     -0.5,
+     0.5,
+     0.5,
+     -0.5,
+     -0.5,
+     0.5
+    ]
+   },
+   "EDGE_vs_MIDDLE": {
+    "value": -0.009999999999999953,
+    "se": 0.048228622207149976,
+    "z": -0.20734575325515803,
+    "p": 0.8357398445209181,
+    "ci95": [
+     -0.10452809952601391,
+     0.084528099526014
+    ],
+    "definition": "half the difference of the per-scan 193-196 differences; with 193 at the edges in A and in the middle in B = mean(E | positions 1, 4) - mean(E | 2, 3)",
+    "coefficients": [
+     0.25,
+     -0.25,
+     -0.25,
+     0.25,
+     0.25,
+     -0.25,
+     -0.25,
+     0.25
+    ]
+   },
+   "FIRST": {
+    "value": -0.07333333333333325,
+    "se": 0.06278711828251256,
+    "z": -1.1679678147254295,
+    "p": 0.24281974767778167,
+    "ci95": [
+     -0.19639608516705787,
+     0.049729418500391365
+    ],
+    "definition": "mean(E | position 1) - mean(E | positions 2-4); QWP-balanced",
+    "coefficients": [
+     0.5,
+     -0.16666666666666666,
+     -0.16666666666666666,
+     -0.16666666666666666,
+     0.5,
+     -0.16666666666666666,
+     -0.16666666666666666,
+     -0.16666666666666666
+    ]
+   },
+   "FIRST_QWP193": {
+    "value": -0.07999999999999996,
+    "se": 0.09325711173357712,
+    "z": -0.8578434235508932,
+    "p": 0.3909789282964164,
+    "ci95": [
+     -0.2627839389978111,
+     0.10278393899781119
+    ],
+    "definition": "within QWP 193: position 1 minus positions 2-4",
+    "coefficients": [
+     1.0,
+     0.0,
+     0.0,
+     -0.3333333333333333,
+     0.0,
+     -0.3333333333333333,
+     -0.3333333333333333,
+     0.0
+    ]
+   },
+   "FIRST_QWP196": {
+    "value": -0.06666666666666665,
+    "se": 0.08409518416651456,
+    "z": -0.79275249025749,
+    "p": 0.4279220416720722,
+    "ci95": [
+     -0.23149322763303518,
+     0.09815989429970187
+    ],
+    "definition": "within QWP 196: position 1 minus positions 2-4",
+    "coefficients": [
+     0.0,
+     -0.3333333333333333,
+     -0.3333333333333333,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     -0.3333333333333333
+    ]
+   },
+   "DRIFT": {
+    "value": 0.030000000000000027,
+    "se": 0.021855891654197043,
+    "z": 1.3726275950969518,
+    "p": 0.16986814866116542,
+    "ci95": [
+     -0.012837547642226173,
+     0.07283754764222622
+    ],
+    "definition": "linear position slope (contrast -3,-1,1,3 within each scan, averaged over scans): E change per block",
+    "coefficients": [
+     -0.15,
+     -0.05,
+     0.05,
+     0.15,
+     -0.15,
+     -0.05,
+     0.05,
+     0.15
+    ]
+   },
+   "DRIFT_A": {
+    "value": 0.03200000000000003,
+    "se": 0.031627835841233264,
+    "z": 1.0117669814853907,
+    "p": 0.31164948073568915,
+    "ci95": [
+     -0.02999055824881717,
+     0.09399055824881722
+    ],
+    "definition": "linear position slope within scan A (contrast -3,-1,1,3 / 10): E change per block",
+    "coefficients": [
+     -0.3,
+     -0.1,
+     0.1,
+     0.3,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "DRIFT_B": {
+    "value": 0.028000000000000025,
+    "se": 0.030172835465033777,
+    "z": 0.9279870309984034,
+    "p": 0.3534142969918314,
+    "ci95": [
+     -0.031138757511466178,
+     0.08713875751146623
+    ],
+    "definition": "linear position slope within scan B (contrast -3,-1,1,3 / 10): E change per block",
+    "coefficients": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -0.3,
+     -0.1,
+     0.1,
+     0.3
+    ]
+   },
+   "SCAN": {
+    "value": 0.010000000000000037,
+    "se": 0.048228622207149976,
+    "z": 0.20734575325515975,
+    "p": 0.8357398445209168,
+    "ci95": [
+     -0.08452809952601392,
+     0.104528099526014
+    ],
+    "definition": "mean(scan A) - mean(scan B)",
+    "coefficients": [
+     0.25,
+     0.25,
+     0.25,
+     0.25,
+     -0.25,
+     -0.25,
+     -0.25,
+     -0.25
+    ]
+   },
+   "REPEAT_A2_A3": {
+    "value": 0.040000000000000036,
+    "se": 0.08708616422830896,
+    "z": 0.4593152121746258,
+    "p": 0.6460078252904455,
+    "ci95": [
+     -0.13068888188748554,
+     0.2106888818874856
+    ],
+    "definition": "A2 - A3 (both QWP 196; the second without a plate move)",
+    "coefficients": [
+     0.0,
+     1.0,
+     -1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "REPEAT_B2_B3": {
+    "value": -0.040000000000000036,
+    "se": 0.1019803902718557,
+    "z": -0.3922322702763684,
+    "p": 0.6948866023724731,
+    "ci95": [
+     -0.2398815649328372,
+     0.15988156493283712
+    ],
+    "definition": "B2 - B3 (both QWP 193; the second without a plate move)",
+    "coefficients": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     -1.0,
+     0.0
+    ]
+   }
+  },
+  "contrast_correlations": {
+   "QWP~FIRST": 0.01541101967503782,
+   "QWP~DRIFT": -0.08006985874389992,
+   "QWP~SCAN": 0.03353396388650034,
+   "FIRST~DRIFT": -0.8276320348548157,
+   "FIRST~SCAN": 0.0929064328980863,
+   "DRIFT~SCAN": -0.013281730123395556
+  },
+  "glm": {
+   "n_heralds": 400,
+   "converged": true,
+   "iterations": 8,
+   "separation": false,
+   "separated_terms": [],
+   "loglik": -92.29591899173673,
+   "terms": {
+    "b0": {
+     "regressor": "intercept",
+     "b": 2.986426495505975,
+     "se": 0.45148245959237043,
+     "z": 6.614712115731644,
+     "separated": false,
+     "p_wald": 3.72275503925014e-11
+    },
+    "bQ": {
+     "regressor": "[QWP = 193]",
+     "b": -0.2652347462649126,
+     "se": 0.4184725858419196,
+     "z": -0.6338163006097287,
+     "separated": false,
+     "p_wald": 0.5262007138985747,
+     "LR": 0.4048077115407125,
+     "p_LR": 0.5246167410625153,
+     "signed_root_LR": -0.6362450090497469,
+     "AME_E": -0.03077476534735707,
+     "AME_se": 0.048417253933109694,
+     "AME_z": -0.6356156710141718,
+     "AME_ci95": [
+      -0.12567258305625206,
+      0.06412305236153792
+     ]
+    },
+    "bF": {
+     "regressor": "[position = 1]",
+     "b": -0.19534889725502097,
+     "se": 0.7442310364468859,
+     "z": -0.26248421214419826,
+     "separated": false,
+     "p_wald": 0.7929481556587574,
+     "LR": 0.06954622209039485,
+     "p_LR": 0.7919986291284009,
+     "signed_root_LR": -0.2637161771495917,
+     "AME_E": -0.023481484036047634,
+     "AME_se": 0.0925128125571352,
+     "AME_z": -0.25381872399075156,
+     "AME_ci95": [
+      -0.2048065966480326,
+      0.15784362857593734
+     ]
+    },
+    "bD": {
+     "regressor": "(position - 2.5)",
+     "b": 0.1937368274404233,
+     "se": 0.3189470692748761,
+     "z": 0.6074262663108415,
+     "separated": false,
+     "p_wald": 0.5435680614842249,
+     "LR": 0.3718324362910721,
+     "p_LR": 0.542007123786814,
+     "signed_root_LR": 0.6097806460450119,
+     "AME_E": 0.02256159005226318,
+     "AME_se": 0.03730084927818258,
+     "AME_z": 0.6048545941676332,
+     "AME_ci95": [
+      -0.05054807453297467,
+      0.09567125463750104
+     ]
+    },
+    "bS": {
+     "regressor": "[scan B]",
+     "b": -0.10305087484790237,
+     "se": 0.4181001859339552,
+     "z": -0.24647411867972885,
+     "separated": false,
+     "p_wald": 0.8053152368632854,
+     "LR": 0.06084404504136387,
+     "p_LR": 0.8051668322926027,
+     "signed_root_LR": -0.24666585706449903,
+     "AME_E": -0.011994138832975565,
+     "AME_se": 0.048645936630240715,
+     "AME_z": -0.24655993210991883,
+     "AME_ci95": [
+      -0.10734017462824737,
+      0.08335189696229624
+     ]
+    }
+   },
+   "q_only": {
+    "b0": 2.843851742261273,
+    "bQ": -0.2571623981633279,
+    "se": 0.4159387114884709,
+    "z": -0.6182699303054797,
+    "p_wald": 0.5363974198589975,
+    "LR": 0.38486927138526994,
+    "p_LR": 0.535008736321658,
+    "AME_E": -0.03000000000000003,
+    "AME_se": 0.04838904834774087,
+    "separation": false
+   },
+   "homogeneity": {
+    "constant": {
+     "chi2": 3.029333333333333,
+     "dof": 7,
+     "p": 0.8822754564920787,
+     "E_pooled": 0.875
+    },
+    "full_glm": {
+     "chi2": 0.5680072263337844,
+     "dof": 3,
+     "p": 0.9037157059919967,
+     "deviance_G2": 0.5529174702384203
+    },
+    "glm_block_E": [
+     0.8067390656260598,
+     0.8946556703461707,
+     0.9123967859877217,
+     0.9062084780400482,
+     0.8332609343739407,
+     0.8512394169860452,
+     0.875813039347847,
+     0.9196866092921674
+    ]
+   }
+  },
+  "decision": {
+   "qwp_optimum": "not established",
+   "optimum_qwp": null,
+   "criterion": "|z_Q| >= 2 in the full GLM AND the 193-196 difference has the same sign within scan A and within scan B",
+   "z_Q_used": -0.6338163006097287,
+   "basis": "Wald z of bQ in the full GLM (as pre-registered)",
+   "notes": [],
+   "why": [
+    "|z_Q| = 0.63 < 2 (Wald z of bQ in the full GLM (as pre-registered))",
+    "within-scan 193-196 differences A -0.040, B -0.020 have the same sign"
+   ],
+   "qwp_estimate_E": -0.03,
+   "qwp_se": 0.048228622207149976,
+   "qwp_ci95": [
+    -0.12452809952601396,
+    0.06452809952601396
+   ],
+   "qwp_glm_AME": -0.03077476534735707,
+   "qwp_glm_AME_ci95": [
+    -0.12567258305625206,
+    0.06412305236153792
+   ],
+   "first_point": {
+    "FIRST": -0.07333333333333325,
+    "FIRST_se": 0.06278711828251256,
+    "FIRST_z": -1.1679678147254295,
+    "bF": -0.19534889725502097,
+    "bF_se": 0.7442310364468859,
+    "bF_z": -0.26248421214419826,
+    "bF_p_LR": 0.7919986291284009,
+    "AME_E": -0.023481484036047634,
+    "AME_se": 0.0925128125571352
+   },
+   "drift": {
+    "DRIFT": 0.030000000000000027,
+    "DRIFT_se": 0.021855891654197043,
+    "DRIFT_z": 1.3726275950969518,
+    "bD_AME_per_block": 0.02256159005226318,
+    "bD_z": 0.6074262663108415
+   }
+  },
+  "comparison_text": "QWP vs order, on the same E scale: QWP -0.030 +- 0.048 (z -0.62) against FIRST -0.073 +- 0.063 (z -1.17) and DRIFT +0.030 per block (z +1.37); |FIRST| / |QWP| = 2.4. In the GLM (all four together) bQ z -0.63, bF z -0.26, bD z +0.61, bS z -0.25. By the registered rule the QWP difference is not established once order is accounted for; the estimate and its interval are above."
+ },
+ "reporting": {
+  "note": "reporting order of 11-18 (USER_REPORTING_1118.md): blocks, repeatability, 193-196 per scan, first block; the GLM is a secondary check",
+  "blocks": [
+   {
+    "label": "A1",
+    "scan": "A",
+    "position": 1,
+    "qwp": 193.0,
+    "hwp": 22.8,
+    "n": 50,
+    "k_plus": 45,
+    "anticorrelated": 5,
+    "E": 0.8,
+    "SE": 0.08485281374238568,
+    "cp68": [
+     0.6766220515394319,
+     0.8846826835727848
+    ],
+    "cp95": [
+     0.5637292671315945,
+     0.9334498128219555
+    ]
+   },
+   {
+    "label": "A2",
+    "scan": "A",
+    "position": 2,
+    "qwp": 196.0,
+    "hwp": 22.8,
+    "n": 50,
+    "k_plus": 48,
+    "anticorrelated": 2,
+    "E": 0.92,
+    "SE": 0.05542562584220407,
+    "cp68": [
+     0.8198087411378814,
+     0.9714349392781454
+    ],
+    "cp95": [
+     0.7257247487920644,
+     0.9902371331476716
+    ]
+   },
+   {
+    "label": "A3",
+    "scan": "A",
+    "position": 3,
+    "qwp": 196.0,
+    "hwp": 22.8,
+    "n": 50,
+    "k_plus": 47,
+    "anticorrelated": 3,
+    "E": 0.88,
+    "SE": 0.06717142249498666,
+    "cp68": [
+     0.7706547983996828,
+     0.9447294931145809
+    ],
+    "cp95": [
+     0.6690361067924528,
+     0.9749028243293321
+    ]
+   },
+   {
+    "label": "A4",
+    "scan": "A",
+    "position": 4,
+    "qwp": 193.0,
+    "hwp": 22.8,
+    "n": 50,
+    "k_plus": 48,
+    "anticorrelated": 2,
+    "E": 0.92,
+    "SE": 0.05542562584220407,
+    "cp68": [
+     0.8198087411378814,
+     0.9714349392781454
+    ],
+    "cp95": [
+     0.7257247487920644,
+     0.9902371331476716
+    ]
+   },
+   {
+    "label": "B1",
+    "scan": "B",
+    "position": 1,
+    "qwp": 196.0,
+    "hwp": 22.8,
+    "n": 50,
+    "k_plus": 46,
+    "anticorrelated": 4,
+    "E": 0.84,
+    "SE": 0.07673330437300352,
+    "cp68": [
+     0.7230738621134711,
+     0.915502924054171
+    ],
+    "cp95": [
+     0.615314432808074,
+     0.9555440726901407
+    ]
+   },
+   {
+    "label": "B2",
+    "scan": "B",
+    "position": 2,
+    "qwp": 193.0,
+    "hwp": 22.8,
+    "n": 50,
+    "k_plus": 46,
+    "anticorrelated": 4,
+    "E": 0.84,
+    "SE": 0.07673330437300352,
+    "cp68": [
+     0.7230738621134711,
+     0.915502924054171
+    ],
+    "cp95": [
+     0.615314432808074,
+     0.9555440726901407
+    ]
+   },
+   {
+    "label": "B3",
+    "scan": "B",
+    "position": 3,
+    "qwp": 193.0,
+    "hwp": 22.8,
+    "n": 50,
+    "k_plus": 47,
+    "anticorrelated": 3,
+    "E": 0.88,
+    "SE": 0.06717142249498666,
+    "cp68": [
+     0.7706547983996828,
+     0.9447294931145809
+    ],
+    "cp95": [
+     0.6690361067924528,
+     0.9749028243293321
+    ]
+   },
+   {
+    "label": "B4",
+    "scan": "B",
+    "position": 4,
+    "qwp": 196.0,
+    "hwp": 22.8,
+    "n": 50,
+    "k_plus": 48,
+    "anticorrelated": 2,
+    "E": 0.92,
+    "SE": 0.05542562584220407,
+    "cp68": [
+     0.8198087411378814,
+     0.9714349392781454
+    ],
+    "cp95": [
+     0.7257247487920644,
+     0.9902371331476716
+    ]
+   }
+  ],
+  "repeatability": {
+   "193": {
+    "qwp": 193.0,
+    "hwp": [
+     22.8
+    ],
+    "blocks": [
+     "A1",
+     "A4",
+     "B2",
+     "B3"
+    ],
+    "pairs": [
+     {
+      "pair": "A1-A4",
+      "diff": -0.12,
+      "se": 0.1013508756745594,
+      "z": -1.1840055569457877,
+      "p": 0.23641086310722037,
+      "adjacent_repeat": false
+     },
+     {
+      "pair": "A1-B2",
+      "diff": -0.039999999999999925,
+      "se": 0.11440279716860072,
+      "z": -0.3496418006375322,
+      "p": 0.7266075362008513,
+      "adjacent_repeat": false
+     },
+     {
+      "pair": "A1-B3",
+      "diff": -0.07999999999999996,
+      "se": 0.10822199406774945,
+      "z": -0.7392212709545726,
+      "p": 0.4597726465485667,
+      "adjacent_repeat": false
+     },
+     {
+      "pair": "A4-B2",
+      "diff": 0.08000000000000007,
+      "se": 0.09465727652959387,
+      "z": 0.8451542547285172,
+      "p": 0.3980247195069375,
+      "adjacent_repeat": false
+     },
+     {
+      "pair": "A4-B3",
+      "diff": 0.040000000000000036,
+      "se": 0.08708616422830896,
+      "z": 0.4593152121746258,
+      "p": 0.6460078252904455,
+      "adjacent_repeat": false
+     },
+     {
+      "pair": "B2-B3",
+      "diff": -0.040000000000000036,
+      "se": 0.1019803902718557,
+      "z": -0.3922322702763684,
+      "p": 0.6948866023724731,
+      "adjacent_repeat": true
+     }
+    ],
+    "homogeneity": {
+     "chi2": 1.5360983102918595,
+     "dof": 3,
+     "p_asymptotic": 0.6739642669474636,
+     "G2": 1.5791772291952857,
+     "p_G2": 0.6641204051632384,
+     "E_pooled": 0.8600000000000001,
+     "p_exact": 0.7915600691740663,
+     "p_exact_method": "exact (full enumeration of the 2 x m tables with both margins fixed)"
+    },
+    "fails": false
+   },
+   "196": {
+    "qwp": 196.0,
+    "hwp": [
+     22.8
+    ],
+    "blocks": [
+     "A2",
+     "A3",
+     "B1",
+     "B4"
+    ],
+    "pairs": [
+     {
+      "pair": "A2-A3",
+      "diff": 0.040000000000000036,
+      "se": 0.08708616422830896,
+      "z": 0.4593152121746258,
+      "p": 0.6460078252904455,
+      "adjacent_repeat": true
+     },
+     {
+      "pair": "A2-B1",
+      "diff": 0.08000000000000007,
+      "se": 0.09465727652959387,
+      "z": 0.8451542547285172,
+      "p": 0.3980247195069375,
+      "adjacent_repeat": false
+     },
+     {
+      "pair": "A2-B4",
+      "diff": 0.0,
+      "se": 0.07838367176906169,
+      "z": 0.0,
+      "p": 1.0,
+      "adjacent_repeat": false
+     },
+     {
+      "pair": "A3-B1",
+      "diff": 0.040000000000000036,
+      "se": 0.1019803902718557,
+      "z": 0.3922322702763684,
+      "p": 0.6948866023724731,
+      "adjacent_repeat": false
+     },
+     {
+      "pair": "A3-B4",
+      "diff": -0.040000000000000036,
+      "se": 0.08708616422830896,
+      "z": -0.4593152121746258,
+      "p": 0.6460078252904455,
+      "adjacent_repeat": false
+     },
+     {
+      "pair": "B1-B4",
+      "diff": -0.08000000000000007,
+      "se": 0.09465727652959387,
+      "z": -0.8451542547285172,
+      "p": 0.3980247195069375,
+      "adjacent_repeat": false
+     }
+    ],
+    "homogeneity": {
+     "chi2": 1.0582010582010575,
+     "dof": 3,
+     "p_asymptotic": 0.7871728672769764,
+     "G2": 1.0303599513518837,
+     "p_G2": 0.7939062932930533,
+     "E_pooled": 0.8899999999999999,
+     "p_exact": 0.9048590233920166,
+     "p_exact_method": "exact (full enumeration of the 2 x m tables with both margins fixed)"
+    },
+    "fails": false
+   }
+  },
+  "adjacent_repeats": [
+   {
+    "pair": "B2-B3",
+    "diff": -0.040000000000000036,
+    "se": 0.1019803902718557,
+    "z": -0.3922322702763684,
+    "p": 0.6948866023724731,
+    "adjacent_repeat": true
+   },
+   {
+    "pair": "A2-A3",
+    "diff": 0.040000000000000036,
+    "se": 0.08708616422830896,
+    "z": 0.4593152121746258,
+    "p": 0.6460078252904455,
+    "adjacent_repeat": true
+   }
+  ],
+  "repeatability_context": [
+   {
+    "rid": 41430,
+    "point": 0,
+    "position": 1,
+    "qwp": 196.0,
+    "hwp": 22.8,
+    "n": 100,
+    "E": 0.92,
+    "SE": 0.039191835884530846
+   },
+   {
+    "rid": 41431,
+    "point": 0,
+    "position": 1,
+    "qwp": 193.0,
+    "hwp": 22.8,
+    "n": 100,
+    "E": 0.94,
+    "SE": 0.03411744421846397
+   },
+   {
+    "rid": 41431,
+    "point": 1,
+    "position": 2,
+    "qwp": 196.0,
+    "hwp": 22.8,
+    "n": 100,
+    "E": 0.72,
+    "SE": 0.06939740629158989
+   }
+  ],
+  "per_scan": {
+   "A": {
+    "value": -0.03999999999999998,
+    "se": 0.06681317235396025,
+    "z": -0.5986843400892494,
+    "p": 0.5493834019199992,
+    "ci95": [
+     -0.17095381781376207,
+     0.0909538178137621
+    ],
+    "definition": "A: mean(A1, A4) - mean(A2, A3)",
+    "qwp193_positions": [
+     1,
+     4
+    ],
+    "qwp193_at": "edges"
+   },
+   "B": {
+    "value": -0.020000000000000018,
+    "se": 0.06957010852370435,
+    "z": -0.28747978728803475,
+    "p": 0.7737449764627033,
+    "ci95": [
+     -0.15635741270646053,
+     0.1163574127064605
+    ],
+    "definition": "B: mean(B2, B3) - mean(B1, B4)",
+    "qwp193_positions": [
+     2,
+     3
+    ],
+    "qwp193_at": "middle"
+   }
+  },
+  "per_scan_consistency": {
+   "value": -0.019999999999999907,
+   "se": 0.09645724441429995,
+   "z": -0.20734575325515803,
+   "p": 0.8357398445209181,
+   "ci95": [
+    -0.20905619905202782,
+    0.169056199052028
+   ],
+   "definition": "(193-196 in A) - (193-196 in B)"
+  },
+  "per_scan_average": {
+   "value": -0.03,
+   "se": 0.048228622207149976,
+   "z": -0.622037259765477,
+   "p": 0.5339173681084701,
+   "ci95": [
+    -0.12452809952601396,
+    0.06452809952601396
+   ],
+   "definition": "average of the two per-scan differences = the QWP effect (each QWP once per position)"
+  },
+  "edge_vs_middle": {
+   "value": -0.009999999999999953,
+   "se": 0.048228622207149976,
+   "z": -0.20734575325515803,
+   "p": 0.8357398445209181,
+   "ci95": [
+    -0.10452809952601391,
+    0.084528099526014
+   ],
+   "definition": "half the difference of the per-scan differences (193 at the edges in A, in the middle in B) = mean(E | edge positions) - mean(E | middle positions)"
+  },
+  "per_scan_note": "In A the 193 blocks are at the edges (positions [1, 4]) and in B in the middle (positions [2, 3]), so each per-scan difference = QWP effect +- an edge-vs-middle effect: their average is the QWP effect, half their difference the edge-vs-middle effect.",
+  "first_block": {
+   "A_first_vs_last": {
+    "pair": "A1-A4",
+    "same_qwp": true,
+    "diff": -0.12,
+    "se": 0.1013508756745594,
+    "z": -1.1840055569457877,
+    "p": 0.23641086310722037
+   },
+   "A_first_vs_rest": {
+    "value": -0.10666666666666658,
+    "se": 0.09156418513807675,
+    "z": -1.1649387422147166,
+    "p": 0.24404378984076605,
+    "ci95": [
+     -0.286132469537297,
+     0.07279913620396386
+    ],
+    "coefficients": [
+     1.0,
+     -0.3333333333333333,
+     -0.3333333333333333,
+     -0.3333333333333333,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "definition": "A1 - mean(A2, A3, A4)",
+    "note": "QWP-unbalanced within one scan (the first block has one QWP, the rest are mixed)"
+   },
+   "B_first_vs_last": {
+    "pair": "B1-B4",
+    "same_qwp": true,
+    "diff": -0.08000000000000007,
+    "se": 0.09465727652959387,
+    "z": -0.8451542547285172,
+    "p": 0.3980247195069375
+   },
+   "B_first_vs_rest": {
+    "value": -0.039999999999999925,
+    "se": 0.08593537623638411,
+    "z": -0.46546604846380313,
+    "p": 0.641597744914745,
+    "ci95": [
+     -0.2084333374233128,
+     0.12843333742331295
+    ],
+    "coefficients": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     -0.3333333333333333,
+     -0.3333333333333333,
+     -0.3333333333333333
+    ],
+    "definition": "B1 - mean(B2, B3, B4)",
+    "note": "QWP-unbalanced within one scan (the first block has one QWP, the rest are mixed)"
+   },
+   "pooled_first_vs_rest_qwp_balanced": {
+    "value": -0.07333333333333325,
+    "se": 0.06278711828251256,
+    "z": -1.1679678147254295,
+    "p": 0.24281974767778167,
+    "ci95": [
+     -0.19639608516705787,
+     0.049729418500391365
+    ],
+    "definition": "mean(E | position 1) - mean(E | positions 2-4); QWP-balanced"
+   }
+  },
+  "conclusion": {
+   "rule": "'consistent' only if both per-scan 193-196 differences have the same sign and neither repeatability test (the per-setting homogeneity, exact conditional p) is below 0.05",
+   "repeatability_failures": [],
+   "consistent": true,
+   "better_qwp_in_both_scans": "196",
+   "qwp_effect": -0.03,
+   "qwp_effect_se": 0.048228622207149976,
+   "qwp_effect_z": -0.622037259765477,
+   "qwp_effect_significant": false,
+   "text": "193 - 196 per scan: -0.040 +- 0.067 in A and -0.020 +- 0.070 in B (same sign); repeatability at identical settings passes for both settings (QWP 193: exact p 0.792, QWP 196: exact p 0.905). By the 11-18 rule the QWP difference is CONSISTENT across the scans. The QWP effect (the average of the two) is -0.030 +- 0.048 (z -0.62, 95% [-0.125, +0.065]): consistent in sign (QWP 196 ahead in both scans) but NOT significant, so neither QWP is resolved as better at this statistics.",
+   "first_block_text": "First block vs the same-setting last block: A1-A4 -0.120 +- 0.101 (z -1.18), B1-B4 -0.080 +- 0.095 (z -0.85); pooled QWP-balanced first-vs-rest -0.073 +- 0.063 (z -1.17): the first block is NOT systematically better.",
+   "first_block_better_in_every_scan": false,
+   "first_block_verdict": "NOT systematically better"
+  }
+ },
+ "caveats": [
+  "host CPU load per block (monitor, time-weighted mean / max %): A1 23/38, A2 58/63, A3 60/69, A4 61/63, B1 61/74, B2 56/63, B3 56/63, B4 56/64. This is the SYSTEM-WIDE psutil.cpu_percent of the lab PC (every process: analysis or check scripts, screensaver, dashboard), not the worker's own load; host load stretches passes and has raised atom loss before, so compare with the per-block E only as a hint.",
+  "minutes since the scan's MW11 calibration ended, at each block start: A1 0, A2 5, A3 9, A4 13, B1 0, B2 4, B3 8, B4 11. f11 drift since the calibration grows with block position, which is one candidate mechanism for a first-point/order effect.",
+  "SE and GLM assume independent heralds; heralds of one block can share a trapped atom (passes per new atom in the table). The homogeneity test against the full GLM checks for extra-binomial scatter between blocks.",
+  "reporting order (user, 11-18, USER_REPORTING_1118.md): blocks, repeatability at identical settings and the 193-196 difference per scan come first and give the 'consistent' verdict; the GLM and the pre-registered rule (|z_Q| >= 2 AND the same sign within A and B) are a secondary check. The balanced order cancels only effects that are the same in both scans and constant or linear in position.",
+  "atom loads count loader records; parity_11 calls the loader on every pass until a point's first herald, so an atom still in the trap is logged as a load found at the first check: the new-atom count excludes those (and the occasional MOT load caught within the first 10 ms check).",
+  "the earlier 41430/41431 points are context only: different calibration, n 100, and QWP/position confounded."
+ ],
+ "files": [
+  "block_1_A1_QWP193.json",
+  "block_1_A1_QWP193_heralds.csv",
+  "block_2_A2_QWP196.json",
+  "block_2_A2_QWP196_heralds.csv",
+  "block_3_A3_QWP196.json",
+  "block_3_A3_QWP196_heralds.csv",
+  "block_4_A4_QWP193.json",
+  "block_4_A4_QWP193_heralds.csv",
+  "block_5_B1_QWP196.json",
+  "block_5_B1_QWP196_heralds.csv",
+  "block_6_B2_QWP193.json",
+  "block_6_B2_QWP193_heralds.csv",
+  "block_7_B3_QWP193.json",
+  "block_7_B3_QWP193_heralds.csv",
+  "block_8_B4_QWP196.json",
+  "block_8_B4_QWP196_heralds.csv",
+  "blocks_summary.csv",
+  "order_test.svg",
+  "analysis.md",
+  "results.json"
+ ]
+}

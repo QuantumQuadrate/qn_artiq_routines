@@ -1364,6 +1364,18 @@ class BaseExperimentMasterSatelliteTests(unittest.TestCase):
         self.assertEqual(seeded.get("n_passes_per_iteration"), [0])
         self.assertEqual(seeded.get("excitation_attempt_of_row"), [0])
         self.assertEqual(seeded.get("excitation_cycle_of_row"), [0])
+        # the holding-power study (holding_survival_MWRFm11_experiment and
+        # holding_Ramsey_echo_MWRFm11_experiment): per-measurement rows and
+        # per-scan-point readings, integer and float series respectively
+        for name in ("holding_shot_type_of_row", "holding_entry_mu_of_row"):
+            self.assertEqual(seeded.get(name), [0], name)
+            self.assertIs(type(seeded[name][0]), int, name)
+        for name in ("holding_phase_turns_of_row", "holding_dark_time_of_row",
+                     "holding_exposure_of_row", "holding_set_point_V",
+                     "holding_APD_V", "holding_APD_dark_V",
+                     "holding_amplitude"):
+            self.assertEqual(seeded.get(name), [0.0], name)
+            self.assertIs(type(seeded[name][0]), float, name)
 
         # The host scalars and per-measurement buffers the kernels index. These
         # must EXIST before compilation, not merely before running.

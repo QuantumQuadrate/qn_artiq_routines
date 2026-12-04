@@ -205,6 +205,11 @@ _ATOM_ATOM_ENTRY_POINTS = (
     "Two_nodes_atom_atom_parity_experiment",
     "Two_nodes_atom_atom_parity_2_experiment",
     "Two_nodes_atom_atom_parity_3_experiment",
+    # parity_3 with Node1's phase programmable, and its one-click local phase scan (2026-11-26)
+    "Two_nodes_atom_atom_parity_4_experiment",
+    "Two_nodes_atom_atom_local_phase_experiment",
+    # the local scan with an optional preparation-only cycle, the Node2 Stage 1 pilot (2026-11-30)
+    "Two_nodes_atom_atom_local_phase_2_experiment",
 )
 
 
@@ -392,6 +397,13 @@ class ExperimentFunctionsTwoNodesStructureTests(unittest.TestCase):
                 "Two_nodes_atom_atom_ZZ_3_experiment",
                 # parity_2 with ZZ_3's coil reset (2026-11-17).
                 "Two_nodes_atom_atom_parity_3_experiment",
+                # parity_3 with Node1's phase programmable, and its one-click
+                # local phase scan (2026-11-26).
+                "Two_nodes_atom_atom_parity_4_experiment",
+                "Two_nodes_atom_atom_local_phase_experiment",
+                # The local scan with an optional preparation-only cycle, the
+                # Node2 Stage 1 pilot (2026-11-30).
+                "Two_nodes_atom_atom_local_phase_2_experiment",
             },
         )
         module_functions = [
@@ -444,6 +456,14 @@ class ExperimentFunctionsTwoNodesStructureTests(unittest.TestCase):
                 {"_run_atom_atom_phase_scan_latest_ZZ_2"},
             "Two_nodes_atom_atom_parity_3_experiment":
                 {"_run_atom_atom_phase_scan_latest_ZZ_3"},
+            # parity_4 runs parity_3's kernel; the local scan its one-click copy (2026-11-26)
+            "Two_nodes_atom_atom_parity_4_experiment":
+                {"_run_atom_atom_phase_scan_latest_ZZ_3"},
+            "Two_nodes_atom_atom_local_phase_experiment":
+                {"_run_atom_atom_local_phase_scan_ZZ_3"},
+            # its preparation-cycle copy (2026-11-30)
+            "Two_nodes_atom_atom_local_phase_2_experiment":
+                {"_run_atom_atom_local_phase_scan_ZZ_3_2"},
         }
         self.assertEqual(set(expected), set(_ATOM_ATOM_ENTRY_POINTS))
         for entry_point, kernels in expected.items():
@@ -466,13 +486,20 @@ class ExperimentFunctionsTwoNodesStructureTests(unittest.TestCase):
         for entry_point in _ATOM_ATOM_ENTRY_POINTS:
             self.assertEqual(
                 "atom_atom_cycle_log_version" in strings(entry_point),
-                entry_point.endswith(("_2_experiment", "_3_experiment")), entry_point)
+                entry_point.endswith(("_2_experiment", "_3_experiment", "_4_experiment"))
+                or entry_point == "Two_nodes_atom_atom_local_phase_experiment", entry_point)
         self.assertIn("coil_reset_every_cycle_then_periodic_recool_then_check_then_recool_if_passed",
                       strings("Two_nodes_atom_atom_ZZ_3_experiment"))
         self.assertIn("coil_reset_every_cycle_then_periodic_recool_then_check_then_recool_if_passed",
                       strings("Two_nodes_atom_atom_parity_3_experiment"))
         self.assertIn("20261117_parity_3_coil_reset_v1",
                       strings("Two_nodes_atom_atom_parity_3_experiment"))
+        self.assertIn("20261126_parity_4_node1_phase_v1",
+                      strings("Two_nodes_atom_atom_parity_4_experiment"))
+        self.assertIn("20261126_local_phase_one_click_v1",
+                      strings("Two_nodes_atom_atom_local_phase_experiment"))
+        self.assertIn("20261130_local_phase_prep_cycle_v1",
+                      strings("Two_nodes_atom_atom_local_phase_2_experiment"))
 
     def test_zz_3_resets_the_coils_after_every_non_herald_cycle(self):
         """Two_nodes_atom_atom_ZZ_3_experiment (2026-11-16) is ZZ_2 with a
@@ -577,6 +604,267 @@ class ExperimentFunctionsTwoNodesStructureTests(unittest.TestCase):
 
         self.assertEqual(whole_change("_run_atom_atom_phase_scan_latest_ZZ_2", "_run_atom_atom_phase_scan_latest_ZZ_3"),
                          whole_change("_run_atom_atom_ZZ_with_cycle_log", "_run_atom_atom_ZZ_3_with_cycle_log"))
+
+    def test_parity_4_and_the_local_phase_scan_change_parity_3_only_as_documented(self):
+        """Two_nodes_atom_atom_parity_4_experiment and
+        Two_nodes_atom_atom_local_phase_experiment (2026-11-26, user: "build the
+        parity_3 variant"): parity_4 runs parity_3's kernel itself; the local
+        scan's kernel is parity_3's with exactly two statements changed (a
+        one-click herald, the mapping at that click + the lead); both wrappers
+        are parity_3's with the phase decode, the version records and, for the
+        local scan, the one-excited-node check.
+        """
+        functions = {node.name: node for node in self.tree.body
+                     if isinstance(node, ast.FunctionDef)}
+        p3, p3_kernel = "Two_nodes_atom_atom_parity_3_experiment", "_run_atom_atom_phase_scan_latest_ZZ_3"
+        p4, local = "Two_nodes_atom_atom_parity_4_experiment", "Two_nodes_atom_atom_local_phase_experiment"
+        local_kernel = "_run_atom_atom_local_phase_scan_ZZ_3"
+
+        def whole(name):
+            function = copy.deepcopy(functions[name])
+            function.name = "f"
+            for node in ast.walk(function):
+                if isinstance(getattr(node, "body", None), list):
+                    node.body = [statement for statement in node.body
+                                 if not (isinstance(statement, ast.Expr)
+                                         and isinstance(statement.value, ast.Constant)
+                                         and isinstance(statement.value.value, str))
+                                 and not ast.unparse(statement).startswith("self.print_async(")] or [ast.Pass()]
+            return [line.strip() for line in ast.unparse(function).split("\n")]
+
+        def change(old, new):
+            """Changed lines, the for-loop headers (the record tuples, compared below) and raise messages aside."""
+            return sorted(line for line in difflib.unified_diff(whole(old), whole(new), lineterm="", n=0)
+                          if not line.startswith(("---", "+++", "@@", "-for ", "+for ", "-raise ", "+raise ")))
+
+        def records(name):
+            """key -> value source of the (key, value) records the wrapper's loop writes."""
+            loop = next(node for node in ast.walk(functions[name])
+                        if isinstance(node, ast.For) and isinstance(node.target, ast.Tuple)
+                        and isinstance(node.iter, ast.Tuple))
+            return {element.elts[0].value: ast.unparse(element.elts[1]) for element in loop.iter.elts}
+
+        # the local kernel: two statements, both on the herald path
+        self.assertEqual(
+            sorted(line for line in difflib.unified_diff(whole(p3_kernel), whole(local_kernel), lineterm="", n=0)
+                   if not line.startswith(("---", "+++", "@@"))),
+            sorted(["-if n_clicked == 2:", "-at_mu(click_sum_mu // 2 + mapping_lead_mu)",
+                    "+if n_clicked == 1:", "+at_mu(click_sum_mu + mapping_lead_mu)"]))
+
+        # parity_4 runs parity_3's kernel; the local scan its own
+        run = _functions_run_by(self.tree)
+        self.assertEqual(run[p4] - {p4}, {p3_kernel})
+        self.assertEqual(run[local] - {local}, {local_kernel})
+
+        decode = ["-phase2 = float(self.dummy_variable)",
+                  "-if not math.isfinite(phase2) or not 0.0 <= phase2 < 1.0:",
+                  "-self._atom_atom_phase_Node1 = 0.0",
+                  "+value = float(self.dummy_variable)",
+                  "+if not math.isfinite(value) or not 0.0 <= value < 1000.0:",
+                  "+milliturns_Node1 = math.floor(value)",
+                  "+phase1 = milliturns_Node1 / 1000.0",
+                  "+phase2 = round(value - milliturns_Node1, 12)",
+                  "+self._atom_atom_phase_Node1 = phase1"]
+        self.assertEqual(change(p3, p4), sorted(decode))
+        self.assertEqual(change(p3, local), sorted(decode + [
+            "+excited = [node for node in ('Node1', 'Node2') if float(getattr(self, 'p_GRIN2_excitation_' + node))"
+            " > LOCAL_PHASE_EXCITATION_OFF_DB]",
+            "+if len(excited) != 1:",
+            "-_run_atom_atom_phase_scan_latest_ZZ_3(self)",
+            "+_run_atom_atom_local_phase_scan_ZZ_3(self)"]))
+
+        # the records: parity_3's, with the documented values
+        base = records(p3)
+        common = {
+            "phase_MW_RF_turns_Node1": "phase1",
+            "atomic_parity_phase_source": "'dummy_variable_1000xNode1_plus_Node2_in_turns'",
+            "atomic_parity_base_commit": "'d6cb5ee84787ed1315a26d78f895fe28f072bcf3'",
+        }
+        for name, changed in (
+                (p4, dict(common, atomic_parity_code_version="'20261126_parity_4_node1_phase_v1'",
+                          atomic_parity_mode="'atom_atom_two_click_herald'", atom_atom_herald_clicks="2",
+                          atom_atom_mapping_reference="'mean_of_the_two_herald_clicks'")),
+                (local, dict(common, atomic_parity_code_version="'20261126_local_phase_one_click_v1'",
+                             atomic_parity_basis="'local_equatorial_phase_scan'",
+                             atomic_parity_mode="'local_one_click_herald'", atomic_parity_excited_node="excited[0]",
+                             atom_atom_herald_clicks="1", atom_atom_mapping_reference="'herald_click'"))):
+            new = records(name)
+            self.assertEqual(set(base) - set(new), set(), name)
+            self.assertEqual({key: value for key, value in new.items() if base.get(key) != value}, changed, name)
+        threshold = next(ast.literal_eval(node.value) for node in self.tree.body
+                         if isinstance(node, ast.Assign)
+                         and [target.id for target in node.targets] == ["LOCAL_PHASE_EXCITATION_OFF_DB"])
+        self.assertEqual(threshold, -100.0)
+
+    def test_local_phase_2_changes_the_local_kernel_only_as_documented(self):
+        """Two_nodes_atom_atom_local_phase_2_experiment (2026-11-30, the Node2
+        Stage 1 pilot; user: "Implement only what Stage 1 needs"): its kernel
+        is the local scan's with the preparation-cycle statements and records
+        only (the moved GRIN2 RF switch, the longer loop, no herald in a
+        preparation cycle, excitation-cycle counts, three per-pass records),
+        and the wrapper writes the local scan's records with the documented
+        values changed and two condition records added."""
+        functions = {node.name: node for node in self.tree.body
+                     if isinstance(node, ast.FunctionDef)}
+        local, local_kernel = "Two_nodes_atom_atom_local_phase_experiment", "_run_atom_atom_local_phase_scan_ZZ_3"
+        local_2, kernel_2 = "Two_nodes_atom_atom_local_phase_2_experiment", "_run_atom_atom_local_phase_scan_ZZ_3_2"
+
+        def whole(name):
+            function = copy.deepcopy(functions[name])
+            function.name = "f"
+            for node in ast.walk(function):
+                if isinstance(getattr(node, "body", None), list):
+                    node.body = [statement for statement in node.body
+                                 if not (isinstance(statement, ast.Expr)
+                                         and isinstance(statement.value, ast.Constant)
+                                         and isinstance(statement.value.value, str))
+                                 and not ast.unparse(statement).startswith("self.print_async(")] or [ast.Pass()]
+            return [line.strip() for line in ast.unparse(function).split("\n")]
+
+        self.assertEqual(
+            sorted(line for line in difflib.unified_diff(whole(local_kernel), whole(kernel_2), lineterm="", n=0)
+                   if not line.startswith(("---", "+++", "@@"))),
+            sorted(['+AllSPCMs_RO_atom_check_array = [0] * max(1, int((max_excitation_cycles + n_prep) / atom_check_every_n))', '+for excitation_cycle in range(max_excitation_cycles + n_prep):', '+if n_clicked == 1 and (not prep_cycle):', '+if n_prep < 0:', '+if not (n_prep > 0 and prep_gate_Node1):', '+if not (n_prep > 0 and prep_gate_Node2):', '+if prep_cycle and excitation_cycle == n_prep - 1:', '+if prep_gate_Node1:', '+if prep_gate_Node2:', '+n_prep = self._local_phase_prep_cycles', '+prep_cycle = excitation_cycle < n_prep', '+prep_gate_Node1 = self._local_phase_prep_gate_Node1', '+prep_gate_Node2 = self._local_phase_prep_gate_Node2', "+raise ValueError('_local_phase_prep_cycles must not be negative.')", "+self.append_to_dataset('excitation_cycle_of_row', excitation_cycle - n_prep)", "+self.append_to_dataset('local_phase_pass_checks_passed', n_passed_atom_checks)", "+self.append_to_dataset('local_phase_pass_heralded', 1 if heralded else 0)", "+self.append_to_dataset('local_phase_pass_prep_cycles', n_prep)", "+self.append_to_dataset('n_excitation_cycles', excitation_cycle - n_prep)", '+self.core.break_realtime()', '+self.dds_GRIN2_Node1.sw.on()', '+self.dds_GRIN2_Node2.sw.on()', '-AllSPCMs_RO_atom_check_array = [0] * max(1, int(max_excitation_cycles / atom_check_every_n))', '-for excitation_cycle in range(max_excitation_cycles):', '-if n_clicked == 1:', "-self.append_to_dataset('excitation_cycle_of_row', excitation_cycle)", "-self.append_to_dataset('n_excitation_cycles', excitation_cycle)", '-self.core.break_realtime()']))
+        run = _functions_run_by(self.tree)
+        self.assertEqual(run[local_2] - {local_2}, {kernel_2})
+
+        def records(name):
+            """key -> value source of the (key, value) records loop that writes the code version."""
+            loop = next(node for node in ast.walk(functions[name])
+                        if isinstance(node, ast.For) and isinstance(node.target, ast.Tuple)
+                        and isinstance(node.iter, ast.Tuple)
+                        and "atomic_parity_code_version" in ast.unparse(node.iter))
+            return {element.elts[0].value: ast.unparse(element.elts[1]) for element in loop.iter.elts}
+
+        base, new = records(local), records(local_2)
+        self.assertEqual(set(base) - set(new), set())
+        self.assertEqual({key: value for key, value in new.items() if base.get(key) != value}, {
+            "atomic_parity_basis": "'local_Z_readout' if z_readout else 'local_equatorial_phase_scan'",
+            "atomic_parity_phase_source": "'dummy_variable_1000xcondition_plus_excited_node_phase_in_turns'",
+            "atomic_parity_code_version": "'20261130_local_phase_prep_cycle_v1'",
+            "atomic_parity_excited_node": "excited_node",
+            "local_phase_condition_encoding":
+                "'dummy_variable = 1000 x condition + excited-node phase (turns); 0 A/X, 1 B/X, 2 A/Z, 3 B/Z'",
+            "local_phase_prep_cycle_definition":
+                "\"complete cycle with the excited node's GRIN2 RF off: OP, excitation trace and photon reads (no "
+                "herald), 1 ms at the OP field, coil reset dwell, recool, atom check, recool\"",
+        })
+
+    def test_local_phase_2_wrapper_decodes_the_condition_and_writes_its_records(self):
+        """The wrapper runs on the host, so neither the compile check nor the
+        AST guards see what it does: per condition it hands the kernel the
+        preparation-cycle count, the gated (excited) node, the analysis
+        pulses and phases; it restores the stored pulses; it writes one row
+        per new herald and one per scan point; an underflow trims the kernel's
+        per-herald and per-pass arrays to the point's start and writes no
+        rows; a misaligned array refuses the next point."""
+        from subroutines import experiment_functions_two_nodes as module
+
+        heralds_per_point = 2
+        seen = []
+
+        def fake_kernel(experiment, underflow=False):
+            seen.append({key: getattr(experiment, key) for key in (
+                "_local_phase_prep_cycles", "_local_phase_prep_gate_Node1", "_local_phase_prep_gate_Node2",
+                "t_MW_RF_pulse_Node1", "t_MW_RF_pulse_Node2", "_atom_atom_phase_Node1", "_atom_atom_phase_Node2")})
+            data = experiment.datasets
+            for _ in range(heralds_per_point):
+                data["parity_angle_780_HWP_Node1"].append(-0.6)
+                for key in ("excitation_cycle_of_row", "atom_check_every_n_of_row", "recool_every_n_OP_of_row",
+                            "parity_MW_RF_phase_turns_Node1", "parity_MW_RF_phase_turns_Node2",
+                            "parity_MW_RF_pulse_s_Node1", "parity_MW_RF_pulse_s_Node2",
+                            "parity_MW_RF_pi_pulse_s_Node1", "parity_MW_RF_pi_pulse_s_Node2"):
+                    data[key].append(0)
+            for key in ("local_phase_pass_prep_cycles", "local_phase_pass_heralded",
+                        "local_phase_pass_checks_passed"):
+                data[key].extend([0, 0, 0])
+            if underflow:
+                raise module._AtomAtomPhaseRTIOUnderflow("injected")
+
+        class Fake:
+            def __init__(self):
+                self.datasets = {"parity_angle_780_HWP_Node1": []}
+                self.scan_variable1, self.scan_variable2 = "dummy_variable", None
+                self.p_GRIN2_excitation_Node1, self.p_GRIN2_excitation_Node2 = -150.0, -8.0
+                self.t_MW_RF_pi_pulse_Node1, self.t_MW_RF_pi_pulse_Node2 = 224.7e-6, 90.9e-6
+                self.t_MW_RF_pulse_Node1 = self.t_MW_RF_pulse_Node2 = 0.0
+                self.atom_check_every_n = self.recool_every_n_OP = 1
+                self.t_recooling = 0.6e-3
+                self.t_start_MW_mapping_mu_Node1, self.t_start_MW_mapping_mu_Node2 = 10000, 12000
+                self.f_microwaves_11_dds_Node2, self.f_microwaves_m11_dds_Node2 = 339230000.0, 331939000.0
+                self.f_MW_RF_dds_Node2, self.t_microwave_11_pulse_Node2 = 2738000.0, 8.1e-6
+                self.enable_Catch_UnderFlow = True
+                self.core = types.SimpleNamespace(seconds_to_mu=lambda seconds: int(seconds // 1e-9))
+
+            def get_dataset(self, key, default=KeyError, archive=True):
+                if key in self.datasets:
+                    return self.datasets[key]
+                if default is KeyError:
+                    raise KeyError(key)
+                return default
+
+            def set_dataset(self, key, value, **kwargs):
+                self.datasets[key] = list(value) if isinstance(value, list) else value
+
+            def append_to_dataset(self, key, value):
+                self.datasets[key].append(value)
+
+        experiment = Fake()
+        original = module._run_atom_atom_local_phase_scan_ZZ_3_2
+        module._run_atom_atom_local_phase_scan_ZZ_3_2 = fake_kernel
+        try:
+            for dummy in (0.25, 1000.5, 2000.0, 3000.75):
+                experiment.dummy_variable = dummy
+                module.Two_nodes_atom_atom_local_phase_2_experiment(experiment)
+            pi1, pi2 = 224.7e-6, 90.9e-6
+            self.assertEqual([(s["_local_phase_prep_cycles"], s["_local_phase_prep_gate_Node1"],
+                               s["_local_phase_prep_gate_Node2"]) for s in seen], [(0, False, True), (1, False, True),
+                                                                                   (0, False, True), (1, False, True)])
+            self.assertEqual([(s["t_MW_RF_pulse_Node1"], s["t_MW_RF_pulse_Node2"]) for s in seen],
+                             [(0.5 * pi1, 0.5 * pi2), (0.5 * pi1, 0.5 * pi2), (0.5 * pi1, 0.0), (0.5 * pi1, 0.0)])
+            self.assertEqual([(s["_atom_atom_phase_Node1"], s["_atom_atom_phase_Node2"]) for s in seen],
+                             [(0.0, 0.25), (0.0, 0.5), (0.0, 0.0), (0.0, 0.75)])
+            self.assertEqual((experiment.t_MW_RF_pulse_Node1, experiment.t_MW_RF_pulse_Node2), (0.0, 0.0))
+            data = experiment.datasets
+            self.assertEqual(data["local_phase_condition_of_row"], [0, 0, 1, 1, 2, 2, 3, 3])
+            self.assertEqual(data["local_phase_prep_cycles_of_row"], [0, 0, 1, 1, 0, 0, 1, 1])
+            self.assertEqual(data["local_phase_readout_Z_of_row"], [0, 0, 0, 0, 1, 1, 1, 1])
+            self.assertEqual(set(data["local_phase_lead_mu_Node1_of_row"]), {10000})
+            self.assertEqual(set(data["local_phase_lead_mu_Node2_of_row"]), {12000})
+            self.assertEqual(set(data["local_phase_playback_lead_mu_of_row"]), {10000})
+            self.assertEqual(set(data["local_phase_f11_Hz_of_row"]), {339230000.0})
+            self.assertEqual(set(data["local_phase_t_MW11_s_of_row"]), {8.1e-6})
+            self.assertEqual(data["local_phase_point_condition"], [0, 1, 2, 3])
+            self.assertEqual(data["local_phase_point_heralds"], [2, 2, 2, 2])
+            self.assertEqual(len(data["local_phase_pass_heralded"]), 12)
+            self.assertEqual(data["atomic_parity_code_version"], "20261130_local_phase_prep_cycle_v1")
+
+            # an underflow: the kernel's arrays go back to the point's start, no host rows, pulses restored
+            module._run_atom_atom_local_phase_scan_ZZ_3_2 = lambda e: fake_kernel(e, underflow=True)
+            experiment.dummy_variable = 1000.0
+            with self.assertRaises(module._AtomAtomPhaseRTIOUnderflow):
+                module.Two_nodes_atom_atom_local_phase_2_experiment(experiment)
+            self.assertEqual(len(data["excitation_cycle_of_row"]), 8)
+            self.assertEqual(len(data["local_phase_pass_heralded"]), 12)
+            self.assertEqual(len(data["local_phase_condition_of_row"]), 8)
+            self.assertEqual(data["local_phase_point_condition"], [0, 1, 2, 3])
+            self.assertEqual((experiment.t_MW_RF_pulse_Node1, experiment.t_MW_RF_pulse_Node2), (0.0, 0.0))
+
+            del data["parity_angle_780_HWP_Node1"][8:]  # the GVS rolls its herald arrays back itself
+
+            # refusals before the kernel
+            calls = len(seen)
+            for dummy in (999.5, 4000.0, -0.1, float("nan")):
+                experiment.dummy_variable = dummy
+                with self.assertRaises(ValueError):
+                    module.Two_nodes_atom_atom_local_phase_2_experiment(experiment)
+            data["local_phase_condition_of_row"].pop()
+            experiment.dummy_variable = 0.0
+            with self.assertRaisesRegex(ValueError, "local_phase_condition_of_row"):
+                module.Two_nodes_atom_atom_local_phase_2_experiment(experiment)
+            self.assertEqual(len(seen), calls)
+        finally:
+            module._run_atom_atom_local_phase_scan_ZZ_3_2 = original
 
     def test_every_gate_is_matched_by_exactly_one_fetch_per_counter(self):
         """Each gate_rising pushes one total; each fetch_count pops one.
@@ -987,9 +1275,12 @@ class ExperimentFunctionsTwoNodesStructureTests(unittest.TestCase):
         # Not in the list, as before the 2026-11-14 _2 rename: the ZZ entries
         # write the time but never asked for the applet. Adding them changes
         # which applets a ZZ run opens; decide that deliberately.
+        # The Node2 Stage 1 pilot's entry point (2026-11-30) runs with
+        # create_applets off and leaves applets_master_satellite unchanged.
         without_applet = {"Two_nodes_atom_atom_ZZ_experiment",
                           "Two_nodes_atom_atom_ZZ_2_experiment",
-                          "Two_nodes_atom_atom_ZZ_3_experiment"}
+                          "Two_nodes_atom_atom_ZZ_3_experiment",
+                          "Two_nodes_atom_atom_local_phase_2_experiment"}
         self.assertLessEqual(without_applet, entry_points)
         self.assertEqual(set(applets.FIRST_SHOT_ALIVE_EXPERIMENTS),
                          entry_points - without_applet)
@@ -1071,11 +1362,16 @@ class ExperimentFunctionsTwoNodesStructureTests(unittest.TestCase):
                         [tested for _, tested in hom])
 
         def on_n_clicked(parity, op):
-            return [node for node, _ in parity
-                    if isinstance(node.test, ast.Compare)
-                    and isinstance(node.test.left, ast.Name)
-                    and node.test.left.id == "n_clicked"
-                    and isinstance(node.test.ops[0], op)]
+            def compares(test):
+                # the herald test may carry a further conjunct
+                # (local_phase_2, 2026-11-30: `and not prep_cycle`)
+                if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+                    test = test.values[0]
+                return (isinstance(test, ast.Compare)
+                        and isinstance(test.left, ast.Name)
+                        and test.left.id == "n_clicked"
+                        and isinstance(test.ops[0], op))
+            return [node for node, _ in parity if compares(node.test)]
 
         run = _functions_run_by(self.tree)
         for entry_point in _ATOM_ATOM_ENTRY_POINTS:

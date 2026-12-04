@@ -1,0 +1,75 @@
+{"scan": "A", "rid": 41434, "event": "running", "iteration": 0, "progress": 0.0, "lengths": {"AllSPCMs_RO1": 1, "n_excitation_cycles": 1, "n_first_shot_confirm_tries": 1, "Atom_loading_time": 1, "atom_loading_wall_clock": 1, "AllSPCMs_atom_check_in_loading": 1, "AllSPCMs_parity_RO": 1, "angle_780_QWP": 0, "AllSPCMs_RO1_current_iteration": 1}, "cpu": 21.1, "wall": 1795037438.647868, "wall_iso": "2026-11-18 15:30:38"}
+{"scan": "A", "rid": 41434, "event": "iteration", "iteration": 0, "progress": 0.0, "lengths": {"AllSPCMs_RO1": 1, "n_excitation_cycles": 1, "n_first_shot_confirm_tries": 1, "Atom_loading_time": 1, "atom_loading_wall_clock": 1, "AllSPCMs_atom_check_in_loading": 1, "AllSPCMs_parity_RO": 1, "angle_780_QWP": 0, "AllSPCMs_RO1_current_iteration": 1}, "cpu": 35.0, "wall": 1795037438.6608148, "wall_iso": "2026-11-18 15:30:38"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 0, "progress": 0.0, "cpu": 38.3, "wall": 1795037439.666829, "wall_iso": "2026-11-18 15:30:39"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 0, "progress": 6.0, "cpu": 23.5, "wall": 1795037470.0205548, "wall_iso": "2026-11-18 15:31:10"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 0, "progress": 22.0, "cpu": 25.4, "wall": 1795037500.4010344, "wall_iso": "2026-11-18 15:31:40"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 0, "progress": 30.0, "cpu": 21.2, "wall": 1795037530.7451367, "wall_iso": "2026-11-18 15:32:10"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 0, "progress": 38.0, "cpu": 24.2, "wall": 1795037561.0946848, "wall_iso": "2026-11-18 15:32:41"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 0, "progress": 58.0, "cpu": 23.4, "wall": 1795037591.4843025, "wall_iso": "2026-11-18 15:33:11"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 0, "progress": 64.0, "cpu": 24.7, "wall": 1795037621.80671, "wall_iso": "2026-11-18 15:33:41"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 0, "progress": 78.0, "cpu": 20.6, "wall": 1795037652.1644619, "wall_iso": "2026-11-18 15:34:12"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 0, "progress": 92.0, "cpu": 22.2, "wall": 1795037682.5246246, "wall_iso": "2026-11-18 15:34:42"}
+{"scan": "A", "rid": 41434, "event": "iteration", "iteration": 1, "progress": 0.0, "lengths": {"AllSPCMs_RO1": 2887, "n_excitation_cycles": 2887, "n_first_shot_confirm_tries": 2887, "Atom_loading_time": 245, "atom_loading_wall_clock": 245, "AllSPCMs_atom_check_in_loading": 489, "AllSPCMs_parity_RO": 51, "angle_780_QWP": 50, "AllSPCMs_RO1_current_iteration": 1}, "cpu": 19.0, "wall": 1795037698.830768, "wall_iso": "2026-11-18 15:34:58"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 1, "progress": 0.0, "cpu": 35.1, "wall": 1795037713.1744816, "wall_iso": "2026-11-18 15:35:13"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 1, "progress": 6.0, "cpu": 58.1, "wall": 1795037743.3033023, "wall_iso": "2026-11-18 15:35:43"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 1, "progress": 14.0, "cpu": 59.3, "wall": 1795037773.431368, "wall_iso": "2026-11-18 15:36:13"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 1, "progress": 28.0, "cpu": 59.8, "wall": 1795037803.483327, "wall_iso": "2026-11-18 15:36:43"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 1, "progress": 44.0, "cpu": 62.8, "wall": 1795037833.572699, "wall_iso": "2026-11-18 15:37:13"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 1, "progress": 64.0, "cpu": 61.6, "wall": 1795037863.6726131, "wall_iso": "2026-11-18 15:37:43"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 1, "progress": 76.0, "cpu": 60.2, "wall": 1795037893.7253065, "wall_iso": "2026-11-18 15:38:13"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 1, "progress": 88.0, "cpu": 56.4, "wall": 1795037924.720312, "wall_iso": "2026-11-18 15:38:44"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 1, "progress": 98.0, "cpu": 54.7, "wall": 1795037955.6706605, "wall_iso": "2026-11-18 15:39:15"}
+{"scan": "A", "rid": 41434, "event": "iteration", "iteration": 2, "progress": 0.0, "lengths": {"AllSPCMs_RO1": 5567, "n_excitation_cycles": 5567, "n_first_shot_confirm_tries": 5567, "Atom_loading_time": 433, "atom_loading_wall_clock": 433, "AllSPCMs_atom_check_in_loading": 865, "AllSPCMs_parity_RO": 101, "angle_780_QWP": 100, "AllSPCMs_RO1_current_iteration": 1}, "cpu": 49.2, "wall": 1795037960.4994657, "wall_iso": "2026-11-18 15:39:20"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 2, "progress": -2.0, "cpu": 57.7, "wall": 1795037986.222908, "wall_iso": "2026-11-18 15:39:46"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 2, "progress": 10.0, "cpu": 57.9, "wall": 1795038016.2421572, "wall_iso": "2026-11-18 15:40:16"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 2, "progress": 32.0, "cpu": 53.1, "wall": 1795038046.2876244, "wall_iso": "2026-11-18 15:40:46"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 2, "progress": 38.0, "cpu": 63.1, "wall": 1795038076.385444, "wall_iso": "2026-11-18 15:41:16"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 2, "progress": 44.0, "cpu": 60.7, "wall": 1795038106.501429, "wall_iso": "2026-11-18 15:41:46"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 2, "progress": 60.0, "cpu": 62.4, "wall": 1795038136.581556, "wall_iso": "2026-11-18 15:42:16"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 2, "progress": 68.0, "cpu": 60.3, "wall": 1795038166.5925386, "wall_iso": "2026-11-18 15:42:46"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 2, "progress": 90.0, "cpu": 68.7, "wall": 1795038196.6806176, "wall_iso": "2026-11-18 15:43:16"}
+{"scan": "A", "rid": 41434, "event": "iteration", "iteration": 3, "progress": 0.0, "lengths": {"AllSPCMs_RO1": 8029, "n_excitation_cycles": 8029, "n_first_shot_confirm_tries": 8029, "Atom_loading_time": 660, "atom_loading_wall_clock": 660, "AllSPCMs_atom_check_in_loading": 1319, "AllSPCMs_parity_RO": 151, "angle_780_QWP": 150, "AllSPCMs_RO1_current_iteration": 1}, "cpu": 58.7, "wall": 1795038226.7527466, "wall_iso": "2026-11-18 15:43:46"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 3, "progress": 0.0, "cpu": 52.2, "wall": 1795038227.793981, "wall_iso": "2026-11-18 15:43:47"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 3, "progress": 6.0, "cpu": 59.4, "wall": 1795038258.817146, "wall_iso": "2026-11-18 15:44:18"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 3, "progress": 18.0, "cpu": 58.6, "wall": 1795038289.8402693, "wall_iso": "2026-11-18 15:44:49"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 3, "progress": 30.0, "cpu": 61.3, "wall": 1795038319.9446933, "wall_iso": "2026-11-18 15:45:19"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 3, "progress": 46.0, "cpu": 62.6, "wall": 1795038349.968184, "wall_iso": "2026-11-18 15:45:49"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 3, "progress": 62.0, "cpu": 58.5, "wall": 1795038380.9458642, "wall_iso": "2026-11-18 15:46:20"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 3, "progress": 78.0, "cpu": 62.2, "wall": 1795038410.9931986, "wall_iso": "2026-11-18 15:46:50"}
+{"scan": "A", "rid": 41434, "event": "beat", "iteration": 3, "progress": 92.0, "cpu": 61.6, "wall": 1795038441.0839143, "wall_iso": "2026-11-18 15:47:21"}
+{"scan": "A", "rid": 41434, "event": "left_schedule", "lengths": {"AllSPCMs_RO1": 10726, "n_excitation_cycles": 10726, "n_first_shot_confirm_tries": 10726, "Atom_loading_time": 822, "atom_loading_wall_clock": 822, "AllSPCMs_atom_check_in_loading": 1643, "AllSPCMs_parity_RO": 201, "angle_780_QWP": 200, "AllSPCMs_RO1_current_iteration": 2698}, "cpu": 64.0, "wall": 1795038458.8388336, "wall_iso": "2026-11-18 15:47:38"}
+{"scan": "B", "rid": 41437, "event": "running", "iteration": 0, "progress": 0.0, "lengths": {"AllSPCMs_RO1": 1, "n_excitation_cycles": 1, "n_first_shot_confirm_tries": 1, "Atom_loading_time": 1, "atom_loading_wall_clock": 1, "AllSPCMs_atom_check_in_loading": 1, "AllSPCMs_parity_RO": 1, "angle_780_QWP": 0, "AllSPCMs_RO1_current_iteration": 1}, "cpu": 47.9, "wall": 1795039591.6959622, "wall_iso": "2026-11-18 16:06:31"}
+{"scan": "B", "rid": 41437, "event": "iteration", "iteration": 0, "progress": 0.0, "lengths": {"AllSPCMs_RO1": 1, "n_excitation_cycles": 1, "n_first_shot_confirm_tries": 1, "Atom_loading_time": 1, "atom_loading_wall_clock": 1, "AllSPCMs_atom_check_in_loading": 1, "AllSPCMs_parity_RO": 1, "angle_780_QWP": 0, "AllSPCMs_RO1_current_iteration": 1}, "cpu": 73.6, "wall": 1795039591.8092842, "wall_iso": "2026-11-18 16:06:31"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 0, "progress": 0.0, "cpu": 57.4, "wall": 1795039592.8377304, "wall_iso": "2026-11-18 16:06:32"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 0, "progress": 0.0, "cpu": 61.1, "wall": 1795039622.8606248, "wall_iso": "2026-11-18 16:07:02"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 0, "progress": 8.0, "cpu": 61.2, "wall": 1795039652.9340754, "wall_iso": "2026-11-18 16:07:32"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 0, "progress": 14.0, "cpu": 67.9, "wall": 1795039683.1415532, "wall_iso": "2026-11-18 16:08:03"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 0, "progress": 32.0, "cpu": 64.4, "wall": 1795039713.3489487, "wall_iso": "2026-11-18 16:08:33"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 0, "progress": 44.0, "cpu": 68.3, "wall": 1795039743.646846, "wall_iso": "2026-11-18 16:09:03"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 0, "progress": 64.0, "cpu": 56.1, "wall": 1795039773.6972945, "wall_iso": "2026-11-18 16:09:33"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 0, "progress": 82.0, "cpu": 58.9, "wall": 1795039803.725719, "wall_iso": "2026-11-18 16:10:03"}
+{"scan": "B", "rid": 41437, "event": "iteration", "iteration": 1, "progress": 0.0, "lengths": {"AllSPCMs_RO1": 2597, "n_excitation_cycles": 2597, "n_first_shot_confirm_tries": 2597, "Atom_loading_time": 217, "atom_loading_wall_clock": 217, "AllSPCMs_atom_check_in_loading": 433, "AllSPCMs_parity_RO": 51, "angle_780_QWP": 50, "AllSPCMs_RO1_current_iteration": 1}, "cpu": 50.6, "wall": 1795039833.023558, "wall_iso": "2026-11-18 16:10:33"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 1, "progress": 0.0, "cpu": 32.5, "wall": 1795039834.0585577, "wall_iso": "2026-11-18 16:10:34"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 1, "progress": 4.0, "cpu": 45.5, "wall": 1795039864.944777, "wall_iso": "2026-11-18 16:11:04"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 1, "progress": 28.0, "cpu": 63.0, "wall": 1795039895.105495, "wall_iso": "2026-11-18 16:11:35"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 1, "progress": 44.0, "cpu": 55.6, "wall": 1795039925.118504, "wall_iso": "2026-11-18 16:12:05"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 1, "progress": 54.0, "cpu": 54.8, "wall": 1795039955.1726773, "wall_iso": "2026-11-18 16:12:35"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 1, "progress": 76.0, "cpu": 61.7, "wall": 1795039985.1834838, "wall_iso": "2026-11-18 16:13:05"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 1, "progress": 88.0, "cpu": 60.3, "wall": 1795040015.2255905, "wall_iso": "2026-11-18 16:13:35"}
+{"scan": "B", "rid": 41437, "event": "iteration", "iteration": 2, "progress": 0.0, "lengths": {"AllSPCMs_RO1": 4996, "n_excitation_cycles": 4996, "n_first_shot_confirm_tries": 4996, "Atom_loading_time": 456, "atom_loading_wall_clock": 456, "AllSPCMs_atom_check_in_loading": 911, "AllSPCMs_parity_RO": 101, "angle_780_QWP": 100, "AllSPCMs_RO1_current_iteration": 1}, "cpu": 52.8, "wall": 1795040043.7315493, "wall_iso": "2026-11-18 16:14:03"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 2, "progress": 0.0, "cpu": 50.5, "wall": 1795040045.7838557, "wall_iso": "2026-11-18 16:14:05"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 2, "progress": 8.0, "cpu": 50.8, "wall": 1795040076.7013102, "wall_iso": "2026-11-18 16:14:36"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 2, "progress": 24.0, "cpu": 58.0, "wall": 1795040107.6863809, "wall_iso": "2026-11-18 16:15:07"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 2, "progress": 46.0, "cpu": 56.0, "wall": 1795040138.6644623, "wall_iso": "2026-11-18 16:15:38"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 2, "progress": 70.0, "cpu": 55.9, "wall": 1795040169.6576157, "wall_iso": "2026-11-18 16:16:09"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 2, "progress": 84.0, "cpu": 63.1, "wall": 1795040199.7327642, "wall_iso": "2026-11-18 16:16:39"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 2, "progress": 98.0, "cpu": 54.0, "wall": 1795040230.76217, "wall_iso": "2026-11-18 16:17:10"}
+{"scan": "B", "rid": 41437, "event": "iteration", "iteration": 3, "progress": 0.0, "lengths": {"AllSPCMs_RO1": 7107, "n_excitation_cycles": 7107, "n_first_shot_confirm_tries": 7107, "Atom_loading_time": 606, "atom_loading_wall_clock": 606, "AllSPCMs_atom_check_in_loading": 1211, "AllSPCMs_parity_RO": 151, "angle_780_QWP": 150, "AllSPCMs_RO1_current_iteration": 1}, "cpu": 42.4, "wall": 1795040233.6652617, "wall_iso": "2026-11-18 16:17:13"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 3, "progress": 4.0, "cpu": 51.8, "wall": 1795040261.472481, "wall_iso": "2026-11-18 16:17:41"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 3, "progress": 14.0, "cpu": 64.4, "wall": 1795040291.6232471, "wall_iso": "2026-11-18 16:18:11"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 3, "progress": 28.0, "cpu": 61.6, "wall": 1795040321.6663792, "wall_iso": "2026-11-18 16:18:41"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 3, "progress": 34.0, "cpu": 53.5, "wall": 1795040352.5946672, "wall_iso": "2026-11-18 16:19:12"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 3, "progress": 46.0, "cpu": 52.6, "wall": 1795040382.5990748, "wall_iso": "2026-11-18 16:19:42"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 3, "progress": 74.0, "cpu": 55.0, "wall": 1795040412.6622999, "wall_iso": "2026-11-18 16:20:12"}
+{"scan": "B", "rid": 41437, "event": "beat", "iteration": 3, "progress": 94.0, "cpu": 54.5, "wall": 1795040443.6966422, "wall_iso": "2026-11-18 16:20:43"}
+{"scan": "B", "rid": 41437, "event": "left_schedule", "lengths": {"AllSPCMs_RO1": 9596, "n_excitation_cycles": 9596, "n_first_shot_confirm_tries": 9596, "Atom_loading_time": 801, "atom_loading_wall_clock": 801, "AllSPCMs_atom_check_in_loading": 1601, "AllSPCMs_parity_RO": 201, "angle_780_QWP": 200, "AllSPCMs_RO1_current_iteration": 2490}, "cpu": 56.1, "wall": 1795040459.3348594, "wall_iso": "2026-11-18 16:20:59"}

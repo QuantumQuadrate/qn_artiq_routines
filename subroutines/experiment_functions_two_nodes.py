@@ -7947,3 +7947,1614 @@ def Two_nodes_atom_atom_parity_3_experiment(self):
         # Do not make the temporary pi/2 pulse durations new live defaults.
         for key, value in saved.items():
             setattr(self, key, value)
+
+
+# 2026-11-26 PARITY_4 + LOCAL PHASE APPEND BLOCK. User 2026-11-26: "build the parity_3 variant" (atom-atom X/Y
+# analysis axes, decision D3 of the 11-26 plan): Node1's analysis phase programmable, and each node's local phase
+# fringe measured in the atom-atom production cycle itself. Nothing above this block is edited; both wrappers and
+# the kernel are parity_3's, changed only where the docstrings say. New version = new name (user, 2026-11-14).
+#
+# Two_nodes_atom_atom_parity_4_experiment: parity_3's host wrapper with Node1's phase programmable. The SAME kernel
+# (_run_atom_atom_phase_scan_latest_ZZ_3) and mapping recorder. dummy_variable = 1000 x Node1 phase + Node2 phase,
+# both in turns: its integer part is Node1's phase in milliturns, its fraction Node2's phase (250.5 = Node1 0.25,
+# Node2 0.5 turn). A value in [0, 1) is parity_3's scan.
+#
+# Two_nodes_atom_atom_local_phase_experiment: the same cycle with ONE node excited and a ONE-click herald.
+# _run_atom_atom_local_phase_scan_ZZ_3 is parity_3's kernel with two statements changed: the herald is exactly
+# one click (parity_3: two), and the mapping trace plays at that click + the mapping lead (parity_3: the mean of
+# the two clicks + the lead). The idle node's excitation is switched off by the run-only override
+# p_GRIN2_excitation = -150.0 in its node dictionary, the one-node check Two_nodes_HOM_experiment documents:
+# that GRIN2 DDS gets no RF, everything else runs unchanged. The wrapper refuses a run in which not exactly one
+# node's excitation is on.
+
+#: A node whose p_GRIN2_excitation is at or below this (dB) counts as not excited (the one-node override is -150).
+LOCAL_PHASE_EXCITATION_OFF_DB = -100.0
+
+def Two_nodes_atom_atom_parity_4_experiment(self):
+    """parity_4 host entry: parity_3 with Node1's analysis phase programmable.
+
+    Runs parity_3's kernel _run_atom_atom_phase_scan_latest_ZZ_3 and mapping
+    recorder unchanged (its print still names parity_3). The only differences
+    from Two_nodes_atom_atom_parity_3_experiment are here, on the host:
+
+    dummy_variable = 1000 x Node1 phase + Node2 phase, both in TURNS. The
+    integer part is Node1's RF phase in milliturns (0-999), the fraction
+    Node2's: 250.5 = Node1 0.25, Node2 0.5 turn; 0.25 = Node1 0, Node2 0.25
+    (parity_3's scan). Node1's phase goes to the recorder as Node2's always
+    did (_atom_atom_phase_Node1) and to the per-herald phase records.
+    atomic_parity_phase_source and atomic_parity_code_version name the new
+    encoding; atomic_parity_mode, atom_atom_herald_clicks and
+    atom_atom_mapping_reference say it is the two-click atom-atom herald.
+
+    parity_3's docstring otherwise applies: pi/2 = half each node's stored
+    t_MW_RF_pi_pulse, the configured two-node check and recool intervals,
+    t_recooling > 0, scan dummy_variable only. Host-side, no @kernel.
+    """
+    import math
+
+    # dummy_variable = 1000 x Node1 phase + Node2 phase, both in TURNS: the
+    # integer part is Node1's RF phase in milliturns (0-999), the fraction
+    # Node2's RF phase. A value in [0, 1) is parity_3's scan (Node1 at 0).
+    value = float(self.dummy_variable)
+    if not math.isfinite(value) or not 0.0 <= value < 1000.0:
+        raise ValueError("dummy_variable = 1000 x Node1 phase + Node2 phase, both in TURNS "
+                         "(250.5 = Node1 0.25, Node2 0.5 turn): use [0, 1000), not degrees.")
+    milliturns_Node1 = math.floor(value)
+    phase1 = milliturns_Node1 / 1000.0
+    phase2 = round(value - milliturns_Node1, 12)
+    # Existing GVS resolves these names before calling the host entry point.
+    if getattr(self, "scan_variable1", None) not in (None, "dummy_variable"):
+        raise ValueError("For this entry point scan dummy_variable only.")
+    if getattr(self, "scan_variable2", None) is not None:
+        raise ValueError("Leave scan_variable2_name empty for the four-point scan.")
+
+    pi1 = float(self.t_MW_RF_pi_pulse_Node1)
+    pi2 = float(self.t_MW_RF_pi_pulse_Node2)
+    if (not math.isfinite(pi1) or pi1 <= 0.0
+            or not math.isfinite(pi2) or pi2 <= 0.0):
+        raise ValueError("Calibrate positive t_MW_RF_pi_pulse_Node1 and Node2 first.")
+    pulse1, pulse2 = 0.5 * pi1, 0.5 * pi2
+    if (self.core.seconds_to_mu(pulse1) <= 0
+            or self.core.seconds_to_mu(pulse2) <= 0):
+        raise ValueError("Each pi/2 analysis pulse must span at least one machine unit.")
+    for name in ("atom_check_every_n", "recool_every_n_OP"):
+        interval = float(getattr(self, name))
+        if not math.isfinite(interval) or interval < 1 or int(interval) != interval:
+            raise ValueError(name + " must be a positive integer.")
+    cooling = float(self.t_recooling)
+    if not math.isfinite(cooling) or cooling <= 0.0:
+        raise ValueError("This experiment requires t_recooling > 0: recooling follows every passed atom check.")
+
+    metadata = (
+        "excitation_cycle_of_row", "atom_check_every_n_of_row", "recool_every_n_OP_of_row",
+        "parity_MW_RF_phase_turns_Node1", "parity_MW_RF_phase_turns_Node2",
+        "parity_MW_RF_pulse_s_Node1", "parity_MW_RF_pulse_s_Node2",
+        "parity_MW_RF_pi_pulse_s_Node1", "parity_MW_RF_pi_pulse_s_Node2",
+    )
+    # These existing angle lists have NO leading dummy row in the current Base.
+    # Using their length distinguishes a new run/retry from the next scan point.
+    angles = self.get_dataset("parity_angle_780_HWP_Node1", archive=False)
+    n_before = len(angles)
+    if n_before == 0:
+        # Reset stale master-side phase arrays from any earlier RID as well.
+        # Do not change Base or the experiment-variable catalog for this version.
+        for key in metadata:
+            self.set_dataset(key, [], broadcast=True, persist=False, archive=True)
+    else:
+        for key in metadata:
+            value = self.get_dataset(key, default=None, archive=False)
+            if value is None or len(value) != n_before:
+                raise ValueError("Per-herald phase/cycle metadata is absent or misaligned: " + key)
+
+    settings = {
+        "t_MW_RF_pulse_Node1": pulse1,
+        "t_MW_RF_pulse_Node2": pulse2,
+    }
+    saved = {key: getattr(self, key) for key in settings}
+    # Private, run-local inputs to the kernel/recorder; not persistent variables.
+    self._atom_atom_phase_Node1 = phase1
+    self._atom_atom_phase_Node2 = phase2
+    try:
+        for key, value in settings.items():
+            setattr(self, key, value)
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+        for key, value in (
+            ("atom_check_every_n_two_nodes", int(self.atom_check_every_n)),
+            ("recool_every_n_OP_two_nodes", int(self.recool_every_n_OP)),
+            ("phase_MW_RF_turns_Node1", phase1),
+            ("phase_MW_RF_turns_Node2", phase2),
+            ("atomic_parity_basis", "equatorial_phase_scan"),
+            ("atomic_parity_phase_source", "dummy_variable_1000xNode1_plus_Node2_in_turns"),
+            ("atomic_parity_code_version", "20261126_parity_4_node1_phase_v1"),
+            ("atomic_parity_base_commit", "d6cb5ee84787ed1315a26d78f895fe28f072bcf3"),
+            ("atomic_parity_mode", "atom_atom_two_click_herald"),
+            ("atom_atom_herald_clicks", 2),
+            ("atom_atom_mapping_reference", "mean_of_the_two_herald_clicks"),
+            ("recooling_reuses_atom_check_PGC_field", True),
+            ("atom_atom_maintenance_order",
+             "coil_reset_every_cycle_then_periodic_recool_then_check_then_recool_if_passed"),
+            ("atom_atom_coil_reset_PGC_dwell_s", ZZ_3_COIL_RESET_DWELL),
+            ("atom_atom_PGC_settle_s", 0.4 * ms),
+            ("excitation_cycle_index_base", 0),
+            ("atom_atom_cycle_log_version", "20261111_v2_unseeded"),
+        ):
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+        # Scalars describe the last point. The kernel appends all metadata fields
+        # above per herald AFTER BA and fluorescence, never on the herald path.
+        _run_atom_atom_phase_scan_latest_ZZ_3(self)
+    except _AtomAtomPhaseRTIOUnderflow:
+        # GVS snapshots list datasets BEFORE entering this function. During
+        # the first point these arrays did not exist at that snapshot,
+        # so GVS alone cannot roll them back. Trim them here to the matching
+        # pre-point herald length; GVS rolls back the original herald arrays.
+        # On later points this is also safe: GVS sees arrays already trimmed.
+        if getattr(self, "enable_Catch_UnderFlow", False):
+            for key in metadata:
+                values = self.get_dataset(key, archive=False)
+                self.set_dataset(key, list(values[:n_before]),
+                                 broadcast=True, persist=False, archive=True)
+        raise
+    finally:
+        # Do not make the temporary pi/2 pulse durations new live defaults.
+        for key, value in saved.items():
+            setattr(self, key, value)
+
+
+@kernel
+def _run_atom_atom_local_phase_scan_ZZ_3(self):
+    """parity_3's kernel with a ONE-click herald (Two_nodes_atom_atom_local_phase_experiment).
+
+    Two statements differ from _run_atom_atom_phase_scan_latest_ZZ_3, both on
+    the herald path: the herald condition is n_clicked == 1 (parity_3: 2), and
+    the mapping trace plays at that click + mapping_lead_mu (parity_3: at the
+    mean of the two clicks + mapping_lead_mu). One node is excited; the other's
+    excitation is off by its run-only p_GRIN2_excitation override (the host
+    wrapper checks it). Two, three or four clicks end the cycle's attempts
+    without a herald, as one, three or four do in parity_3. Everything else,
+    the setup, the five DMA traces, loading, first shot, pumping, the coil
+    reset and maintenance, blow-away, readout and every dataset, is
+    parity_3's statement for statement; its docstring applies.
+    """
+
+    self.core.reset()
+    delay(1 * ms)
+
+    ### The shared loop shape and durations, read under the bare names as in HOM
+    n_excitation_attempts = self.n_excitation_attempts
+    max_excitation_cycles = self.max_excitation_cycles
+    atom_check_every_n = self.atom_check_every_n
+    recool_every_n_OP = self.recool_every_n_OP
+    if (atom_check_every_n < 1 or int(atom_check_every_n) != atom_check_every_n
+            or recool_every_n_OP < 1 or int(recool_every_n_OP) != recool_every_n_OP):
+        raise ValueError("Atom-check and recooling intervals must be positive integers.")
+    if max_excitation_cycles < 1:
+        raise ValueError("max_excitation_cycles must be positive.")
+    t_atom_check = self.t_SPCM_recool_and_shot
+    if t_atom_check <= 0.0:
+        raise ValueError("Atom-check exposure must be positive.")
+    do_pumping = self.t_pumping > 0.0
+    do_recooling = self.t_recooling > 0.0
+
+    set_780_waveplates_both_nodes(self)
+    self.core.break_realtime()
+    delay(10 * ms)
+
+    self.n_feedback_per_iteration = 2  ### see Two_nodes_atom_loading_experiment
+    self.n_atom_loaded_per_iteration = 0
+
+    if self.enable_laser_feedback:
+        self.dds_cooling_DP_Node1.set(frequency=self.f_cooling_DP_MOT_Node1,
+                                      amplitude=self.ampl_cooling_DP_MOT_Node1)
+        self.dds_cooling_DP_Node2.set(frequency=self.f_cooling_DP_MOT_Node2,
+                                      amplitude=self.ampl_cooling_DP_MOT_Node2)
+        run_feedback_and_record_FORT_MM_power(self)
+
+    ### Microwaves as in parity_11, per node: the microwave DDS runs
+    ### continuously (phase continuous) behind its switch, which alone gates
+    ### the pulses (on = blocked); MW_RF resets its phase at every set
+    ### (absolute), which the X-basis mapping relies on. The phase modes must
+    ### be set before the mapping trace is recorded.
+    self.core.break_realtime()
+    self.dds_microwaves_Node1.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_microwaves_Node2.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_MW_RF_Node1.set_phase_mode(PHASE_MODE_ABSOLUTE)
+    self.dds_MW_RF_Node2.set_phase_mode(PHASE_MODE_ABSOLUTE)
+    self.dds_microwaves_Node1.set(frequency=self.f_microwaves_11_dds_Node1,
+                                  amplitude=dB_to_V(self.p_microwaves_Node1))
+    self.dds_microwaves_Node2.set(frequency=self.f_microwaves_11_dds_Node2,
+                                  amplitude=dB_to_V(self.p_microwaves_Node2))
+    delay(5 * us)
+    self.dds_MW_RF_Node1.set(frequency=self.f_MW_RF_dds_Node1,
+                             amplitude=dB_to_V(self.p_MW_RF_dds_Node1))
+    self.dds_MW_RF_Node2.set(frequency=self.f_MW_RF_dds_Node2,
+                             amplitude=dB_to_V(self.p_MW_RF_dds_Node2))
+    delay(5 * us)
+    self.ttl_microwave_switch_Node1.on()  ### close the switch
+    self.ttl_microwave_switch_Node2.on()
+    self.dds_MW_RF_Node1.sw.off()
+    self.dds_MW_RF_Node2.sw.off()
+    delay(5 * us)
+    self.dds_microwaves_Node1.sw.on()  ### the DDS, not the switch
+    self.dds_microwaves_Node2.sw.on()
+    delay(1 * ms)
+
+    ### Recorded AFTER the feedback, as in HOM: the traces bake in the A5/A6
+    ### and FORT amplitudes, and the excitation trace this scan point's delay
+    ### and shared gate. Every trace first, then the handles: a recording
+    ### invalidates earlier handles.
+    record_CW_optical_pumping_both_nodes(self)
+    _record_atom_atom_recooling_light_both_nodes(self)
+    gate_end_mu = record_excitation_and_photon_collection_both_nodes(self)
+    mapping_lead_mu = _record_atom_atom_phase_mapping_both_nodes(self)
+    record_chopped_blow_away_both_nodes(self)
+
+    self.print_async("Two_nodes_atom_atom_local_phase_experiment (one-click herald): Node2 delay D =",
+                     int64(self.t_Node2_excitation_delay_mu) - int64(self.t_Node2_rtio_offset_mu),
+                     "mu; shared photon gate closes at t1 +", gate_end_mu,
+                     "mu; mapping starts", mapping_lead_mu, "mu after the herald;",
+                     "coil reset: PGC dwell before every later cycle's OP >=", ZZ_3_COIL_RESET_DWELL, "s")
+
+    OP_handle = self.core_dma.get_handle("CW_optical_pumping_both_nodes")
+    recooling_handle = self.core_dma.get_handle("atom_atom_recooling_light_both_nodes")
+    excitation_handle = self.core_dma.get_handle("excitation_and_photon_collection_both_nodes")
+    mapping_handle = self.core_dma.get_handle("atom_atom_phase_mapping_both_nodes")
+    blow_away_handle = self.core_dma.get_handle("chopped_blow_away_both_nodes")
+    self.core.break_realtime()
+
+    ### passes this scan point takes: n_measurements counts heralds, but the
+    ### first and second shot are written once per pass
+    n_passes = 0
+    self.measurement = 0
+    while self.measurement < self.n_measurements:
+        n_passes += 1
+
+        # At least one slot keeps the kernel list typed if checks are farther
+        # apart than this pass's cycle limit. Only completed, passed checks are saved.
+        AllSPCMs_RO_atom_check_array = [0] * max(1, int(max_excitation_cycles / atom_check_every_n))
+        n_passed_atom_checks = 0
+        n_click_attempts = 0
+
+        self.core.break_realtime()
+        self.ttl_exc0_switch_Node1.on()  # turns off the excitation
+        self.ttl_exc0_switch_Node2.on()
+        delay(10 * ms)
+
+        if self.advance_if_atom_in_first_shot:
+            ### Keep a measurement only once the first shot really saw two
+            ### atoms, exactly as in Two_nodes_HOM_experiment.
+            t_first_shot_alive_start = now_mu()
+            atom_confirmed = False
+            confirm_tries = 0
+            while (not atom_confirmed
+                   and confirm_tries < self.max_loading_rounds):
+                confirm_tries += 1
+
+                load_until_atom_in_both_nodes_recycle(self)
+                rearm_parity_microwave_dds_both_nodes(self)
+                delay(1 * ms)
+                first_shot(self)
+                delay(1 * ms)
+
+                if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                        > self.two_atom_threshold):
+                    atom_confirmed = True
+                else:
+                    ### only on a retry, so the atom reuse still works
+                    self.AllSPCMs_RO2 = 0
+                    self.core.break_realtime()
+
+            self.append_to_dataset(
+                'Atom_loading_time_first_shot_alive',
+                self.core.mu_to_seconds(now_mu() - t_first_shot_alive_start))
+            self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+            self.core.break_realtime()
+
+        else:
+            load_until_atom_in_both_nodes_recycle(self)
+            rearm_parity_microwave_dds_both_nodes(self)
+
+            delay(1 * ms)
+
+            first_shot(self)
+            delay(1 * ms)
+
+        if self.t_recooling_after_first_shot_Node1 > 0 or self.t_recooling_after_first_shot_Node2 > 0:
+            recooling_after_first_shot(self)
+
+        ### first_shot doesn't turn off the fiber AOMs
+        self.dds_AOM_A1_Node1.sw.off()
+        self.dds_AOM_A1_Node2.sw.off()
+        self.dds_AOM_A2_Node1.sw.off()
+        self.dds_AOM_A2_Node2.sw.off()
+        delay(5 * us)
+        self.dds_AOM_A3_Node1.sw.off()
+        self.dds_AOM_A3_Node2.sw.off()
+        self.dds_AOM_A4_Node1.sw.off()
+        self.dds_AOM_A4_Node2.sw.off()
+        delay(5 * us)
+        if not self.PGC_and_RO_with_on_chip_beams_Node1:
+            self.dds_AOM_A5_Node1.sw.off()
+            self.dds_AOM_A6_Node1.sw.off()
+        if not self.PGC_and_RO_with_on_chip_beams_Node2:
+            self.dds_AOM_A5_Node2.sw.off()
+            self.dds_AOM_A6_Node2.sw.off()
+        delay(5 * us)
+
+        ### The excitation tone on both GRIN2 AOMs, behind closed gates
+        self.ttl_GRIN2_switch_Node1.on()  # turns off excitation
+        self.ttl_GRIN2_switch_Node2.on()
+        delay(5 * us)
+        ### float(): an override or scan value written as -150 arrives as an int
+        self.dds_GRIN2_Node1.set(frequency=self.f_GRIN2_excitation_Node1,
+                                 amplitude=dB_to_V(float(self.p_GRIN2_excitation_Node1)))
+        self.dds_GRIN2_Node2.set(frequency=self.f_GRIN2_excitation_Node2,
+                                 amplitude=dB_to_V(float(self.p_GRIN2_excitation_Node2)))
+        delay(5 * us)
+        self.dds_GRIN2_Node1.sw.on()
+        self.dds_GRIN2_Node2.sw.on()
+        delay(5 * us)
+
+        ### Back to the 1 -> 1 transition: an X-basis mapping leaves the
+        ### microwave DDS at m11
+        self.dds_microwaves_Node1.set(frequency=self.f_microwaves_11_dds_Node1,
+                                      amplitude=dB_to_V(self.p_microwaves_Node1))
+        self.dds_microwaves_Node2.set(frequency=self.f_microwaves_11_dds_Node2,
+                                      amplitude=dB_to_V(self.p_microwaves_Node2))
+        delay(5 * us)
+
+        heralded = False
+        herald_t1_mu = int64(0)
+        herald_t_end_mu = int64(0)
+        herald_SPCM0_mu = int64(-1)
+        herald_SPCM1_mu = int64(-1)
+        herald_SPCM0_OtherNode_mu = int64(-1)
+        herald_SPCM1_OtherNode_mu = int64(-1)
+        herald_attempt = 0
+
+        excitation_cycle = 0
+        for excitation_cycle in range(max_excitation_cycles):
+            self.core.break_realtime()
+
+            ############################### CW optical pumping, both nodes: F=1,m_F=0
+            if do_pumping:
+                self.core_dma.playback_handle(OP_handle)
+
+            ############################### excitation; ONE click heralds (local phase scan)
+            for excitation_attempt in range(n_excitation_attempts):
+                ### timestamp_mu below waits for the gate to close, so each
+                ### attempt starts with no slack
+                slack = now_mu() - self.core.get_rtio_counter_mu()
+                if slack < 1e5:
+                    self.core.break_realtime()
+
+                dma_start_mu = now_mu()
+                self.core_dma.playback_handle(excitation_handle)
+
+                t1 = dma_start_mu + self.core.seconds_to_mu(5 * us)
+                t_end_SPCM = t1 + gate_end_mu
+
+                SPCM0_click_time = self.ttl_SPCM0.timestamp_mu(t_end_SPCM)
+                SPCM1_click_time = self.ttl_SPCM1.timestamp_mu(t_end_SPCM)
+                SPCM0_OtherNode_click_time = self.ttl_SPCM0_OtherNode.timestamp_mu(t_end_SPCM)
+                SPCM1_OtherNode_click_time = self.ttl_SPCM1_OtherNode.timestamp_mu(t_end_SPCM)
+
+                n_clicked = 0
+                click_sum_mu = int64(0)
+                if SPCM0_click_time > 0:
+                    n_clicked += 1
+                    click_sum_mu += SPCM0_click_time
+                if SPCM1_click_time > 0:
+                    n_clicked += 1
+                    click_sum_mu += SPCM1_click_time
+                if SPCM0_OtherNode_click_time > 0:
+                    n_clicked += 1
+                    click_sum_mu += SPCM0_OtherNode_click_time
+                if SPCM1_OtherNode_click_time > 0:
+                    n_clicked += 1
+                    click_sum_mu += SPCM1_OtherNode_click_time
+
+                if n_clicked > 0:
+                    n_click_attempts += 1
+
+                if n_clicked == 1:
+                    ### HERALD: exactly one click. The mapping plays at that
+                    ### click + the lead, as the atom-atom trace plays at the
+                    ### mean of its two clicks + the lead. Nothing between the
+                    ### photon reads and this at_mu: no resync, no RPC, no input
+                    ### read. The mapping lead (t_start_MW_mapping_mu) is the
+                    ### slack it has.
+                    at_mu(click_sum_mu + mapping_lead_mu)
+                    self.core_dma.playback_handle(mapping_handle)
+                    heralded = True
+                    herald_t1_mu = t1
+                    herald_t_end_mu = t_end_SPCM
+                    herald_SPCM0_mu = SPCM0_click_time
+                    herald_SPCM1_mu = SPCM1_click_time
+                    herald_SPCM0_OtherNode_mu = SPCM0_OtherNode_click_time
+                    herald_SPCM1_OtherNode_mu = SPCM1_OtherNode_click_time
+                    herald_attempt = excitation_attempt
+                    break
+
+                ### No herald: drain every clicked channel's extra edges, or
+                ### they return as false early clicks in a later attempt
+                if SPCM0_click_time > 0: self.ttl_SPCM0.count(t_end_SPCM)
+                if SPCM1_click_time > 0: self.ttl_SPCM1.count(t_end_SPCM)
+                if SPCM0_OtherNode_click_time > 0: self.ttl_SPCM0_OtherNode.count(t_end_SPCM)
+                if SPCM1_OtherNode_click_time > 0: self.ttl_SPCM1_OtherNode.count(t_end_SPCM)
+
+                ### Any other click (two, three or four SPCMs) ends this
+                ### cycle's attempts too: the next attempt runs only after one
+                ### with no click at all, so both nodes' atom-photon
+                ### entanglement comes from the same attempt. On to
+                ### the atom check, recooling and the next pumping, as after
+                ### the last attempt.
+                if n_clicked > 0:
+                    break
+
+                delay(5 * us)
+
+            if heralded:
+                break
+
+            ### Independent schedules; cycle numbers here are one-based.
+            recooling_due = do_recooling and (excitation_cycle + 1) % recool_every_n_OP == 0
+            atom_check_due = (excitation_cycle + 1) % atom_check_every_n == 0
+
+            ### ZZ_3 COIL RESET (parity_3), after EVERY non-herald cycle, as between
+            ### two parity_11 passes (see the ZZ_3 block and ZZ_3_COIL_RESET_DWELL):
+            ### a. 1 ms more at the OP field (parity_11's delay before its
+            ###    second_shot, experiment_functions.py 6940);
+            ### b. the PGC coils, both nodes, 0.4 ms settle -- now every cycle;
+            ### c. dark at the PGC field until the coils will have sat at PGC for
+            ###    ZZ_3_COIL_RESET_DWELL when the next OP trace starts. The light
+            ###    below (recool, check, post-check recool) is subtracted so it
+            ###    still runs last; its switching edges (~0.3 ms) are not.
+            self.core.break_realtime()
+            delay(1 * ms)
+            _atom_atom_prepare_PGC_field_both_nodes(self)
+            t_coil_reset_wait = ZZ_3_COIL_RESET_DWELL - 0.4 * ms
+            if recooling_due:
+                t_coil_reset_wait -= self.t_recooling
+            if atom_check_due:
+                t_coil_reset_wait -= t_atom_check
+                if do_recooling:
+                    t_coil_reset_wait -= self.t_recooling
+            if t_coil_reset_wait > 0.0:
+                delay(t_coil_reset_wait)
+
+            ### 1. Periodic recooling, independently of atom checking.
+            if recooling_due:
+                self.core_dma.playback_handle(recooling_handle)
+                delay(5 * us)
+
+            ### 2. Periodic atom check. PGC coils are already settled above.
+            if atom_check_due:
+                self.dds_cooling_DP_Node1.set(frequency=self.f_cooling_DP_RO_Node1, amplitude=self.ampl_cooling_DP_RO_Node1)
+                self.dds_cooling_DP_Node2.set(frequency=self.f_cooling_DP_RO_Node2, amplitude=self.ampl_cooling_DP_RO_Node2)
+                delay(5 * us)
+
+                ### fiber AOMs first, then the light reaches both atoms on one timestamp
+                self.dds_AOM_A1_Node1.sw.on()
+                self.dds_AOM_A1_Node2.sw.on()
+                self.dds_AOM_A2_Node1.sw.on()
+                self.dds_AOM_A2_Node2.sw.on()
+                delay(5 * us)
+                self.dds_AOM_A3_Node1.sw.on()
+                self.dds_AOM_A3_Node2.sw.on()
+                self.dds_AOM_A4_Node1.sw.on()
+                self.dds_AOM_A4_Node2.sw.on()
+                delay(5 * us)
+                if not self.PGC_and_RO_with_on_chip_beams_Node1:
+                    self.dds_AOM_A5_Node1.sw.on()
+                    self.dds_AOM_A6_Node1.sw.on()
+                else:
+                    self.dds_AOM_A5_Node1.sw.off()
+                    self.dds_AOM_A6_Node1.sw.off()
+                if not self.PGC_and_RO_with_on_chip_beams_Node2:
+                    self.dds_AOM_A5_Node2.sw.on()
+                    self.dds_AOM_A6_Node2.sw.on()
+                else:
+                    self.dds_AOM_A5_Node2.sw.off()
+                    self.dds_AOM_A6_Node2.sw.off()
+                delay(5 * us)
+                self.dds_cooling_DP_Node1.sw.on()
+                self.dds_cooling_DP_Node2.sw.on()
+                self.ttl_repump_switch_Node1.off()
+                self.ttl_repump_switch_Node2.off()
+                delay(1 * us)
+
+                with parallel:
+                    self.ttl_SPCM0_counter.gate_rising(t_atom_check)
+                    self.ttl_SPCM1_counter.gate_rising(t_atom_check)
+                    self.ttl_SPCM0_OtherNode_counter.gate_rising(t_atom_check)
+                    self.ttl_SPCM1_OtherNode_counter.gate_rising(t_atom_check)
+
+                AllSPCMs_RO_atom_check = int(self.ttl_SPCM0_counter.fetch_count()
+                                             + self.ttl_SPCM1_counter.fetch_count()
+                                             + self.ttl_SPCM0_OtherNode_counter.fetch_count()
+                                             + self.ttl_SPCM1_OtherNode_counter.fetch_count())
+                AllSPCMs_RO_atom_check_array[n_passed_atom_checks] = AllSPCMs_RO_atom_check
+
+                ### stop once either atom is lost
+                if AllSPCMs_RO_atom_check / t_atom_check < self.two_atom_threshold:
+                    delay(100 * us)
+                    break
+                n_passed_atom_checks += 1
+
+                ### The gate read returns a few us before the switch-offs
+                ### below, which sit 10 us after the gate: 20 us lead first.
+                slack = now_mu() - self.core.get_rtio_counter_mu()
+                if slack < 20000:
+                    delay_mu(20000 - slack)
+                delay(10 * us)
+                self.dds_cooling_DP_Node1.sw.off()
+                self.dds_cooling_DP_Node2.sw.off()
+                self.ttl_repump_switch_Node1.on()
+                self.ttl_repump_switch_Node2.on()
+                delay(5 * us)
+                self.dds_AOM_A1_Node1.sw.off()
+                self.dds_AOM_A1_Node2.sw.off()
+                self.dds_AOM_A2_Node1.sw.off()
+                self.dds_AOM_A2_Node2.sw.off()
+                delay(5 * us)
+                self.dds_AOM_A3_Node1.sw.off()
+                self.dds_AOM_A3_Node2.sw.off()
+                self.dds_AOM_A4_Node1.sw.off()
+                self.dds_AOM_A4_Node2.sw.off()
+                delay(5 * us)
+                if not self.PGC_and_RO_with_on_chip_beams_Node1:
+                    self.dds_AOM_A5_Node1.sw.off()
+                    self.dds_AOM_A6_Node1.sw.off()
+                if not self.PGC_and_RO_with_on_chip_beams_Node2:
+                    self.dds_AOM_A5_Node2.sw.off()
+                    self.dds_AOM_A6_Node2.sw.off()
+
+                ### resync for the next cycle's pumping trace, which sets the
+                ### OP coils itself (the switch-offs above left little slack)
+                self.core.break_realtime()
+
+                ### 3. A passed check always gets recooling when enabled,
+                ### even if the regular recooling schedule was not due.
+                ### On coincident schedules, this is deliberately a SECOND
+                ### pulse: regular recool -> check -> post-check recool.
+                ### The check left the PGC coils unchanged; only DDS settings
+                ### switch from each node's RO settings back to its PGC values.
+                if do_recooling:
+                    self.core_dma.playback_handle(recooling_handle)
+                    delay(5 * us)
+
+            delay(5 * us)
+
+        parity_RO_Node1 = 0
+        parity_RO_Node2 = 0
+        if heralded:
+            ### The mapping playback left the cursor at its end; resync only
+            ### if it fell behind, as parity_11 does.
+            self.core.break_realtime()
+            delay(5 * us)
+            self.core_dma.playback_handle(blow_away_handle)
+            delay(5 * us)
+            parity_RO_Node1, parity_RO_Node2 = two_node_alternating_windows(self)
+
+            ### The heralding channels' extra edges, drained only now, as in
+            ### parity_11, so the mapping jump above had no extra input reads
+            if herald_SPCM0_mu > 0: self.ttl_SPCM0.count(herald_t_end_mu)
+            if herald_SPCM1_mu > 0: self.ttl_SPCM1.count(herald_t_end_mu)
+            if herald_SPCM0_OtherNode_mu > 0: self.ttl_SPCM0_OtherNode.count(herald_t_end_mu)
+            if herald_SPCM1_OtherNode_mu > 0: self.ttl_SPCM1_OtherNode.count(herald_t_end_mu)
+            self.core.break_realtime()
+
+            ### one entry per herald
+            self.append_to_dataset('SPCM0_SinglePhoton', 1.0 if herald_SPCM0_mu > 0 else 0.0)
+            self.append_to_dataset('SPCM1_SinglePhoton', 1.0 if herald_SPCM1_mu > 0 else 0.0)
+            self.append_to_dataset('SPCM0_OtherNode_SinglePhoton', 1.0 if herald_SPCM0_OtherNode_mu > 0 else 0.0)
+            self.append_to_dataset('SPCM1_OtherNode_SinglePhoton', 1.0 if herald_SPCM1_OtherNode_mu > 0 else 0.0)
+            self.append_to_dataset('SPCM0_SinglePhoton_reduced_tStamps',
+                                   self.core.mu_to_seconds(herald_SPCM0_mu) if herald_SPCM0_mu > 0 else -1.0)
+            self.append_to_dataset('SPCM1_SinglePhoton_reduced_tStamps',
+                                   self.core.mu_to_seconds(herald_SPCM1_mu) if herald_SPCM1_mu > 0 else -1.0)
+            self.append_to_dataset('SPCM0_OtherNode_SinglePhoton_reduced_tStamps',
+                                   self.core.mu_to_seconds(herald_SPCM0_OtherNode_mu) if herald_SPCM0_OtherNode_mu > 0 else -1.0)
+            self.append_to_dataset('SPCM1_OtherNode_SinglePhoton_reduced_tStamps',
+                                   self.core.mu_to_seconds(herald_SPCM1_OtherNode_mu) if herald_SPCM1_OtherNode_mu > 0 else -1.0)
+            self.append_to_dataset('reference_tStamps_t1', self.core.mu_to_seconds(herald_t1_mu))
+            self.append_to_dataset('excitation_attempt_of_row', herald_attempt)
+            # New metadata has NO leading dummy row. Cycle index is zero-based:
+            # 0 = first excitation cycle after this pass's loading/first-shot stage.
+            # Append only after completed atomic readout, beside the same herald row.
+            self.append_to_dataset('excitation_cycle_of_row', excitation_cycle)
+            self.append_to_dataset('atom_check_every_n_of_row', atom_check_every_n)
+            self.append_to_dataset('recool_every_n_OP_of_row', recool_every_n_OP)
+            self.append_to_dataset('AllSPCMs_alternating_parity_RO_Node1', parity_RO_Node1)
+            self.append_to_dataset('AllSPCMs_alternating_parity_RO_Node2', parity_RO_Node2)
+            self.append_to_dataset('parity_angle_780_HWP_Node1', self.target_780_HWP_Node1)
+            self.append_to_dataset('parity_angle_780_HWP_Node2', self.target_780_HWP_Node2)
+            self.append_to_dataset('parity_angle_780_QWP_Node1', self.target_780_QWP_Node1)
+            self.append_to_dataset('parity_angle_780_QWP_Node2', self.target_780_QWP_Node2)
+
+            ### Actual programmed analysis settings, one row per one-click herald.
+            self.append_to_dataset('parity_MW_RF_phase_turns_Node1', self._atom_atom_phase_Node1)
+            self.append_to_dataset('parity_MW_RF_pulse_s_Node1', self.t_MW_RF_pulse_Node1)
+            self.append_to_dataset('parity_MW_RF_pi_pulse_s_Node1', self.t_MW_RF_pi_pulse_Node1)
+            self.append_to_dataset('parity_MW_RF_phase_turns_Node2', self._atom_atom_phase_Node2)
+            self.append_to_dataset('parity_MW_RF_pulse_s_Node2', self.t_MW_RF_pulse_Node2)
+            self.append_to_dataset('parity_MW_RF_pi_pulse_s_Node2', self.t_MW_RF_pi_pulse_Node2)
+
+        ### The traces baked in the A5/A6 amplitudes at record time and the
+        ### loader may have run feedback since: restore the live ones while
+        ### the RF switches are off.
+        self.core.break_realtime()
+        self.dds_AOM_A5_Node1.set(frequency=self.AOM_A5_freq_Node1, amplitude=self.stabilizer_AOM_A5_Node1.amplitude)
+        self.dds_AOM_A6_Node1.set(frequency=self.AOM_A6_freq_Node1, amplitude=self.stabilizer_AOM_A6_Node1.amplitude)
+        self.dds_AOM_A5_Node2.set(frequency=self.AOM_A5_freq_Node2, amplitude=self.stabilizer_AOM_A5_Node2.amplitude)
+        self.dds_AOM_A6_Node2.set(frequency=self.AOM_A6_freq_Node2, amplitude=self.stabilizer_AOM_A6_Node2.amplitude)
+        delay(5 * us)
+
+        self.dds_GRIN2_Node1.sw.off()
+        self.dds_GRIN2_Node2.sw.off()
+        delay(0.1 * ms)
+
+        second_shot(self)
+
+        self.dds_AOM_A1_Node1.sw.off()
+        self.dds_AOM_A1_Node2.sw.off()
+        self.dds_AOM_A2_Node1.sw.off()
+        self.dds_AOM_A2_Node2.sw.off()
+        delay(5 * us)
+        self.dds_AOM_A3_Node1.sw.off()
+        self.dds_AOM_A3_Node2.sw.off()
+        self.dds_AOM_A4_Node1.sw.off()
+        self.dds_AOM_A4_Node2.sw.off()
+        delay(5 * us)
+        self.dds_AOM_A5_Node1.sw.off()
+        self.dds_AOM_A5_Node2.sw.off()
+        self.dds_AOM_A6_Node1.sw.off()
+        self.dds_AOM_A6_Node2.sw.off()
+        delay(0.1 * ms)
+
+        ### end_measurement writes this pass's readouts at the current index
+        ### and steps it; only a herald keeps the step, as in parity_11, so
+        ### n_measurements counts heralded events.
+        measurement_this_pass = self.measurement
+        end_measurement(self)
+        if not heralded:
+            self.measurement = measurement_this_pass
+
+        self.core.break_realtime()
+
+        ### Save exactly the passed checks, including a passed final-cycle
+        ### check. Do not infer their count from the zero-based cycle index.
+        for val in AllSPCMs_RO_atom_check_array[0:n_passed_atom_checks]:
+            self.append_to_dataset('AllSPCMs_RO_atom_check', val)
+
+        self.append_to_dataset('n_photon_events', n_click_attempts)
+        self.append_to_dataset('n_excitation_cycles', excitation_cycle)
+        self.core.break_realtime()
+
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.append_to_dataset('n_passes_per_iteration', n_passes)
+
+
+def Two_nodes_atom_atom_local_phase_experiment(self):
+    """Local phase scan host entry: ONE node excited, a ONE-click herald.
+
+    Each node's local phase fringe in the atom-atom production cycle: the same
+    loading, first shot, pumping, excitation trace, coil reset, maintenance,
+    mapping recorder (both nodes' traces), blow-away and readout as parity_3.
+    The kernel _run_atom_atom_local_phase_scan_ZZ_3 differs from parity_3's in
+    two statements: the herald is exactly one click, and the mapping plays at
+    that click + the mapping lead (parity_3: at the mean of its two clicks +
+    the lead), so each node's photon-to-mapping interval is the atom-atom one.
+
+    THE EXCITED NODE. Switch the idle node's excitation off with the run-only
+    override p_GRIN2_excitation = -150.0 in its node dictionary (the one-node
+    check of Two_nodes_HOM_experiment: that GRIN2 DDS gets no RF, everything
+    else runs unchanged). Exactly one node's p_GRIN2_excitation must be above
+    LOCAL_PHASE_EXCITATION_OFF_DB; otherwise this raises before the kernel.
+    The idle node keeps its atom, pumping, mapping and readout, so the cycle
+    and its timing are the atom-atom ones; its readout is not a measurement.
+
+    THE PHASES, as in Two_nodes_atom_atom_parity_4_experiment: dummy_variable
+    = 1000 x Node1 phase + Node2 phase, both in TURNS (Node1 local: scan the
+    integer part, 0, 125, ..., 875; Node2 local: scan the fraction).
+
+    Datasets are parity_3's; atomic_parity_basis is local_equatorial_phase_scan
+    (not a two-node phase scan), atomic_parity_mode local_one_click_herald,
+    atomic_parity_excited_node the excited node, atom_atom_herald_clicks 1 and
+    atom_atom_mapping_reference herald_click. Host-side, no @kernel.
+    """
+    import math
+
+    # dummy_variable = 1000 x Node1 phase + Node2 phase, both in TURNS: the
+    # integer part is Node1's RF phase in milliturns (0-999), the fraction
+    # Node2's RF phase. A value in [0, 1) is parity_3's scan (Node1 at 0).
+    value = float(self.dummy_variable)
+    if not math.isfinite(value) or not 0.0 <= value < 1000.0:
+        raise ValueError("dummy_variable = 1000 x Node1 phase + Node2 phase, both in TURNS "
+                         "(250.5 = Node1 0.25, Node2 0.5 turn): use [0, 1000), not degrees.")
+    milliturns_Node1 = math.floor(value)
+    phase1 = milliturns_Node1 / 1000.0
+    phase2 = round(value - milliturns_Node1, 12)
+    # Existing GVS resolves these names before calling the host entry point.
+    if getattr(self, "scan_variable1", None) not in (None, "dummy_variable"):
+        raise ValueError("For this entry point scan dummy_variable only.")
+    if getattr(self, "scan_variable2", None) is not None:
+        raise ValueError("Leave scan_variable2_name empty for the four-point scan.")
+
+    # LOCAL MODE: exactly one node's excitation on; the idle node's is off by
+    # the run-only override p_GRIN2_excitation = -150.0 in its node dictionary.
+    excited = [node for node in ("Node1", "Node2")
+               if float(getattr(self, "p_GRIN2_excitation_" + node)) > LOCAL_PHASE_EXCITATION_OFF_DB]
+    if len(excited) != 1:
+        raise ValueError("Local phase scan: exactly one node's excitation must be on. Override the idle "
+                         "node's p_GRIN2_excitation = -150.0 in its node dictionary.")
+    pi1 = float(self.t_MW_RF_pi_pulse_Node1)
+    pi2 = float(self.t_MW_RF_pi_pulse_Node2)
+    if (not math.isfinite(pi1) or pi1 <= 0.0
+            or not math.isfinite(pi2) or pi2 <= 0.0):
+        raise ValueError("Calibrate positive t_MW_RF_pi_pulse_Node1 and Node2 first.")
+    pulse1, pulse2 = 0.5 * pi1, 0.5 * pi2
+    if (self.core.seconds_to_mu(pulse1) <= 0
+            or self.core.seconds_to_mu(pulse2) <= 0):
+        raise ValueError("Each pi/2 analysis pulse must span at least one machine unit.")
+    for name in ("atom_check_every_n", "recool_every_n_OP"):
+        interval = float(getattr(self, name))
+        if not math.isfinite(interval) or interval < 1 or int(interval) != interval:
+            raise ValueError(name + " must be a positive integer.")
+    cooling = float(self.t_recooling)
+    if not math.isfinite(cooling) or cooling <= 0.0:
+        raise ValueError("This experiment requires t_recooling > 0: recooling follows every passed atom check.")
+
+    metadata = (
+        "excitation_cycle_of_row", "atom_check_every_n_of_row", "recool_every_n_OP_of_row",
+        "parity_MW_RF_phase_turns_Node1", "parity_MW_RF_phase_turns_Node2",
+        "parity_MW_RF_pulse_s_Node1", "parity_MW_RF_pulse_s_Node2",
+        "parity_MW_RF_pi_pulse_s_Node1", "parity_MW_RF_pi_pulse_s_Node2",
+    )
+    # These existing angle lists have NO leading dummy row in the current Base.
+    # Using their length distinguishes a new run/retry from the next scan point.
+    angles = self.get_dataset("parity_angle_780_HWP_Node1", archive=False)
+    n_before = len(angles)
+    if n_before == 0:
+        # Reset stale master-side phase arrays from any earlier RID as well.
+        # Do not change Base or the experiment-variable catalog for this version.
+        for key in metadata:
+            self.set_dataset(key, [], broadcast=True, persist=False, archive=True)
+    else:
+        for key in metadata:
+            value = self.get_dataset(key, default=None, archive=False)
+            if value is None or len(value) != n_before:
+                raise ValueError("Per-herald phase/cycle metadata is absent or misaligned: " + key)
+
+    settings = {
+        "t_MW_RF_pulse_Node1": pulse1,
+        "t_MW_RF_pulse_Node2": pulse2,
+    }
+    saved = {key: getattr(self, key) for key in settings}
+    # Private, run-local inputs to the kernel/recorder; not persistent variables.
+    self._atom_atom_phase_Node1 = phase1
+    self._atom_atom_phase_Node2 = phase2
+    try:
+        for key, value in settings.items():
+            setattr(self, key, value)
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+        for key, value in (
+            ("atom_check_every_n_two_nodes", int(self.atom_check_every_n)),
+            ("recool_every_n_OP_two_nodes", int(self.recool_every_n_OP)),
+            ("phase_MW_RF_turns_Node1", phase1),
+            ("phase_MW_RF_turns_Node2", phase2),
+            ("atomic_parity_basis", "local_equatorial_phase_scan"),
+            ("atomic_parity_phase_source", "dummy_variable_1000xNode1_plus_Node2_in_turns"),
+            ("atomic_parity_code_version", "20261126_local_phase_one_click_v1"),
+            ("atomic_parity_base_commit", "d6cb5ee84787ed1315a26d78f895fe28f072bcf3"),
+            ("atomic_parity_mode", "local_one_click_herald"),
+            ("atomic_parity_excited_node", excited[0]),
+            ("atom_atom_herald_clicks", 1),
+            ("atom_atom_mapping_reference", "herald_click"),
+            ("recooling_reuses_atom_check_PGC_field", True),
+            ("atom_atom_maintenance_order",
+             "coil_reset_every_cycle_then_periodic_recool_then_check_then_recool_if_passed"),
+            ("atom_atom_coil_reset_PGC_dwell_s", ZZ_3_COIL_RESET_DWELL),
+            ("atom_atom_PGC_settle_s", 0.4 * ms),
+            ("excitation_cycle_index_base", 0),
+            ("atom_atom_cycle_log_version", "20261111_v2_unseeded"),
+        ):
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+        # Scalars describe the last point. The kernel appends all metadata fields
+        # above per herald AFTER BA and fluorescence, never on the herald path.
+        _run_atom_atom_local_phase_scan_ZZ_3(self)
+    except _AtomAtomPhaseRTIOUnderflow:
+        # GVS snapshots list datasets BEFORE entering this function. During
+        # the first point these arrays did not exist at that snapshot,
+        # so GVS alone cannot roll them back. Trim them here to the matching
+        # pre-point herald length; GVS rolls back the original herald arrays.
+        # On later points this is also safe: GVS sees arrays already trimmed.
+        if getattr(self, "enable_Catch_UnderFlow", False):
+            for key in metadata:
+                values = self.get_dataset(key, archive=False)
+                self.set_dataset(key, list(values[:n_before]),
+                                 broadcast=True, persist=False, archive=True)
+        raise
+    finally:
+        # Do not make the temporary pi/2 pulse durations new live defaults.
+        for key, value in saved.items():
+            setattr(self, key, value)
+
+
+@kernel
+def _run_atom_atom_local_phase_scan_ZZ_3_2(self):
+    """_run_atom_atom_local_phase_scan_ZZ_3 with optional PREPARATION-ONLY cycles (Two_nodes_atom_atom_local_phase_2_experiment).
+
+    A preparation cycle is a complete excitation cycle with the excited node's
+    GRIN2 RF switched off: the OP trace, the excitation trace with its photon
+    reads and drains, 1 ms more at the OP field, the coil reset dwell, recool,
+    atom check and post-check recool, all as after a non-herald cycle. It has
+    no excitation light, and a click in it (background) never heralds. With
+    _local_phase_prep_cycles = 1 (arm B) every pass runs one before its first
+    excitation cycle, so that cycle has a later cycle's history; with 0 (arm
+    A) this kernel is _run_atom_atom_local_phase_scan_ZZ_3 event for event.
+
+    The changes, all marked "_2:": the gated node's GRIN2 RF stays off from the
+    pass set-up until the preparation cycle's excitation trace has played,
+    then goes on 1 ms before the PGC coils, where it stays as in every later
+    cycle; the loop runs max_excitation_cycles + _local_phase_prep_cycles
+    cycles (the atom-check array is sized for them); no herald in a
+    preparation cycle; excitation_cycle_of_row and n_excitation_cycles count
+    EXCITATION cycles only (0 = the first one; -1 = the pass ended in its
+    preparation cycle); per pass it appends local_phase_pass_prep_cycles,
+    local_phase_pass_heralded and local_phase_pass_checks_passed. The
+    maintenance schedules count physical cycles, preparation cycles included.
+    """
+
+    self.core.reset()
+    delay(1 * ms)
+
+    ### The shared loop shape and durations, read under the bare names as in HOM
+    n_excitation_attempts = self.n_excitation_attempts
+    max_excitation_cycles = self.max_excitation_cycles
+    atom_check_every_n = self.atom_check_every_n
+    recool_every_n_OP = self.recool_every_n_OP
+    if (atom_check_every_n < 1 or int(atom_check_every_n) != atom_check_every_n
+            or recool_every_n_OP < 1 or int(recool_every_n_OP) != recool_every_n_OP):
+        raise ValueError("Atom-check and recooling intervals must be positive integers.")
+    if max_excitation_cycles < 1:
+        raise ValueError("max_excitation_cycles must be positive.")
+    t_atom_check = self.t_SPCM_recool_and_shot
+    if t_atom_check <= 0.0:
+        raise ValueError("Atom-check exposure must be positive.")
+    do_pumping = self.t_pumping > 0.0
+    do_recooling = self.t_recooling > 0.0
+    ### _2: preparation-only cycles before the first excitation cycle of every
+    ### pass (host wrapper: 0 = arm A, 1 = arm B) and the node whose GRIN2 RF
+    ### they gate (the excited node)
+    n_prep = self._local_phase_prep_cycles
+    prep_gate_Node1 = self._local_phase_prep_gate_Node1
+    prep_gate_Node2 = self._local_phase_prep_gate_Node2
+    if n_prep < 0:
+        raise ValueError("_local_phase_prep_cycles must not be negative.")
+
+    set_780_waveplates_both_nodes(self)
+    self.core.break_realtime()
+    delay(10 * ms)
+
+    self.n_feedback_per_iteration = 2  ### see Two_nodes_atom_loading_experiment
+    self.n_atom_loaded_per_iteration = 0
+
+    if self.enable_laser_feedback:
+        self.dds_cooling_DP_Node1.set(frequency=self.f_cooling_DP_MOT_Node1,
+                                      amplitude=self.ampl_cooling_DP_MOT_Node1)
+        self.dds_cooling_DP_Node2.set(frequency=self.f_cooling_DP_MOT_Node2,
+                                      amplitude=self.ampl_cooling_DP_MOT_Node2)
+        run_feedback_and_record_FORT_MM_power(self)
+
+    ### Microwaves as in parity_11, per node: the microwave DDS runs
+    ### continuously (phase continuous) behind its switch, which alone gates
+    ### the pulses (on = blocked); MW_RF resets its phase at every set
+    ### (absolute), which the X-basis mapping relies on. The phase modes must
+    ### be set before the mapping trace is recorded.
+    self.core.break_realtime()
+    self.dds_microwaves_Node1.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_microwaves_Node2.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_MW_RF_Node1.set_phase_mode(PHASE_MODE_ABSOLUTE)
+    self.dds_MW_RF_Node2.set_phase_mode(PHASE_MODE_ABSOLUTE)
+    self.dds_microwaves_Node1.set(frequency=self.f_microwaves_11_dds_Node1,
+                                  amplitude=dB_to_V(self.p_microwaves_Node1))
+    self.dds_microwaves_Node2.set(frequency=self.f_microwaves_11_dds_Node2,
+                                  amplitude=dB_to_V(self.p_microwaves_Node2))
+    delay(5 * us)
+    self.dds_MW_RF_Node1.set(frequency=self.f_MW_RF_dds_Node1,
+                             amplitude=dB_to_V(self.p_MW_RF_dds_Node1))
+    self.dds_MW_RF_Node2.set(frequency=self.f_MW_RF_dds_Node2,
+                             amplitude=dB_to_V(self.p_MW_RF_dds_Node2))
+    delay(5 * us)
+    self.ttl_microwave_switch_Node1.on()  ### close the switch
+    self.ttl_microwave_switch_Node2.on()
+    self.dds_MW_RF_Node1.sw.off()
+    self.dds_MW_RF_Node2.sw.off()
+    delay(5 * us)
+    self.dds_microwaves_Node1.sw.on()  ### the DDS, not the switch
+    self.dds_microwaves_Node2.sw.on()
+    delay(1 * ms)
+
+    ### Recorded AFTER the feedback, as in HOM: the traces bake in the A5/A6
+    ### and FORT amplitudes, and the excitation trace this scan point's delay
+    ### and shared gate. Every trace first, then the handles: a recording
+    ### invalidates earlier handles.
+    record_CW_optical_pumping_both_nodes(self)
+    _record_atom_atom_recooling_light_both_nodes(self)
+    gate_end_mu = record_excitation_and_photon_collection_both_nodes(self)
+    mapping_lead_mu = _record_atom_atom_phase_mapping_both_nodes(self)
+    record_chopped_blow_away_both_nodes(self)
+
+    self.print_async("Two_nodes_atom_atom_local_phase_2_experiment (one-click herald,", n_prep,
+                     "preparation cycle(s) per pass): Node2 delay D =",
+                     int64(self.t_Node2_excitation_delay_mu) - int64(self.t_Node2_rtio_offset_mu),
+                     "mu; shared photon gate closes at t1 +", gate_end_mu,
+                     "mu; mapping starts", mapping_lead_mu, "mu after the herald;",
+                     "coil reset: PGC dwell before every later cycle's OP >=", ZZ_3_COIL_RESET_DWELL, "s")
+
+    OP_handle = self.core_dma.get_handle("CW_optical_pumping_both_nodes")
+    recooling_handle = self.core_dma.get_handle("atom_atom_recooling_light_both_nodes")
+    excitation_handle = self.core_dma.get_handle("excitation_and_photon_collection_both_nodes")
+    mapping_handle = self.core_dma.get_handle("atom_atom_phase_mapping_both_nodes")
+    blow_away_handle = self.core_dma.get_handle("chopped_blow_away_both_nodes")
+    self.core.break_realtime()
+
+    ### passes this scan point takes: n_measurements counts heralds, but the
+    ### first and second shot are written once per pass
+    n_passes = 0
+    self.measurement = 0
+    while self.measurement < self.n_measurements:
+        n_passes += 1
+
+        # At least one slot keeps the kernel list typed if checks are farther
+        # apart than this pass's cycle limit. Only completed, passed checks are saved.
+        AllSPCMs_RO_atom_check_array = [0] * max(1, int((max_excitation_cycles + n_prep) / atom_check_every_n))  ### _2
+        n_passed_atom_checks = 0
+        n_click_attempts = 0
+
+        self.core.break_realtime()
+        self.ttl_exc0_switch_Node1.on()  # turns off the excitation
+        self.ttl_exc0_switch_Node2.on()
+        delay(10 * ms)
+
+        if self.advance_if_atom_in_first_shot:
+            ### Keep a measurement only once the first shot really saw two
+            ### atoms, exactly as in Two_nodes_HOM_experiment.
+            t_first_shot_alive_start = now_mu()
+            atom_confirmed = False
+            confirm_tries = 0
+            while (not atom_confirmed
+                   and confirm_tries < self.max_loading_rounds):
+                confirm_tries += 1
+
+                load_until_atom_in_both_nodes_recycle(self)
+                rearm_parity_microwave_dds_both_nodes(self)
+                delay(1 * ms)
+                first_shot(self)
+                delay(1 * ms)
+
+                if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                        > self.two_atom_threshold):
+                    atom_confirmed = True
+                else:
+                    ### only on a retry, so the atom reuse still works
+                    self.AllSPCMs_RO2 = 0
+                    self.core.break_realtime()
+
+            self.append_to_dataset(
+                'Atom_loading_time_first_shot_alive',
+                self.core.mu_to_seconds(now_mu() - t_first_shot_alive_start))
+            self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+            self.core.break_realtime()
+
+        else:
+            load_until_atom_in_both_nodes_recycle(self)
+            rearm_parity_microwave_dds_both_nodes(self)
+
+            delay(1 * ms)
+
+            first_shot(self)
+            delay(1 * ms)
+
+        if self.t_recooling_after_first_shot_Node1 > 0 or self.t_recooling_after_first_shot_Node2 > 0:
+            recooling_after_first_shot(self)
+
+        ### first_shot doesn't turn off the fiber AOMs
+        self.dds_AOM_A1_Node1.sw.off()
+        self.dds_AOM_A1_Node2.sw.off()
+        self.dds_AOM_A2_Node1.sw.off()
+        self.dds_AOM_A2_Node2.sw.off()
+        delay(5 * us)
+        self.dds_AOM_A3_Node1.sw.off()
+        self.dds_AOM_A3_Node2.sw.off()
+        self.dds_AOM_A4_Node1.sw.off()
+        self.dds_AOM_A4_Node2.sw.off()
+        delay(5 * us)
+        if not self.PGC_and_RO_with_on_chip_beams_Node1:
+            self.dds_AOM_A5_Node1.sw.off()
+            self.dds_AOM_A6_Node1.sw.off()
+        if not self.PGC_and_RO_with_on_chip_beams_Node2:
+            self.dds_AOM_A5_Node2.sw.off()
+            self.dds_AOM_A6_Node2.sw.off()
+        delay(5 * us)
+
+        ### The excitation tone on both GRIN2 AOMs, behind closed gates
+        self.ttl_GRIN2_switch_Node1.on()  # turns off excitation
+        self.ttl_GRIN2_switch_Node2.on()
+        delay(5 * us)
+        ### float(): an override or scan value written as -150 arrives as an int
+        self.dds_GRIN2_Node1.set(frequency=self.f_GRIN2_excitation_Node1,
+                                 amplitude=dB_to_V(float(self.p_GRIN2_excitation_Node1)))
+        self.dds_GRIN2_Node2.set(frequency=self.f_GRIN2_excitation_Node2,
+                                 amplitude=dB_to_V(float(self.p_GRIN2_excitation_Node2)))
+        delay(5 * us)
+        ### _2: a node gated for the preparation cycle keeps its GRIN2 RF off
+        ### until that cycle's excitation trace has played
+        if not (n_prep > 0 and prep_gate_Node1):
+            self.dds_GRIN2_Node1.sw.on()
+        if not (n_prep > 0 and prep_gate_Node2):
+            self.dds_GRIN2_Node2.sw.on()
+        delay(5 * us)
+
+        ### Back to the 1 -> 1 transition: an X-basis mapping leaves the
+        ### microwave DDS at m11
+        self.dds_microwaves_Node1.set(frequency=self.f_microwaves_11_dds_Node1,
+                                      amplitude=dB_to_V(self.p_microwaves_Node1))
+        self.dds_microwaves_Node2.set(frequency=self.f_microwaves_11_dds_Node2,
+                                      amplitude=dB_to_V(self.p_microwaves_Node2))
+        delay(5 * us)
+
+        heralded = False
+        herald_t1_mu = int64(0)
+        herald_t_end_mu = int64(0)
+        herald_SPCM0_mu = int64(-1)
+        herald_SPCM1_mu = int64(-1)
+        herald_SPCM0_OtherNode_mu = int64(-1)
+        herald_SPCM1_OtherNode_mu = int64(-1)
+        herald_attempt = 0
+
+        excitation_cycle = 0
+        for excitation_cycle in range(max_excitation_cycles + n_prep):  ### _2
+            self.core.break_realtime()
+            prep_cycle = excitation_cycle < n_prep  ### _2
+
+            ############################### CW optical pumping, both nodes: F=1,m_F=0
+            if do_pumping:
+                self.core_dma.playback_handle(OP_handle)
+
+            ############################### excitation; ONE click heralds (local phase scan)
+            for excitation_attempt in range(n_excitation_attempts):
+                ### timestamp_mu below waits for the gate to close, so each
+                ### attempt starts with no slack
+                slack = now_mu() - self.core.get_rtio_counter_mu()
+                if slack < 1e5:
+                    self.core.break_realtime()
+
+                dma_start_mu = now_mu()
+                self.core_dma.playback_handle(excitation_handle)
+
+                t1 = dma_start_mu + self.core.seconds_to_mu(5 * us)
+                t_end_SPCM = t1 + gate_end_mu
+
+                SPCM0_click_time = self.ttl_SPCM0.timestamp_mu(t_end_SPCM)
+                SPCM1_click_time = self.ttl_SPCM1.timestamp_mu(t_end_SPCM)
+                SPCM0_OtherNode_click_time = self.ttl_SPCM0_OtherNode.timestamp_mu(t_end_SPCM)
+                SPCM1_OtherNode_click_time = self.ttl_SPCM1_OtherNode.timestamp_mu(t_end_SPCM)
+
+                n_clicked = 0
+                click_sum_mu = int64(0)
+                if SPCM0_click_time > 0:
+                    n_clicked += 1
+                    click_sum_mu += SPCM0_click_time
+                if SPCM1_click_time > 0:
+                    n_clicked += 1
+                    click_sum_mu += SPCM1_click_time
+                if SPCM0_OtherNode_click_time > 0:
+                    n_clicked += 1
+                    click_sum_mu += SPCM0_OtherNode_click_time
+                if SPCM1_OtherNode_click_time > 0:
+                    n_clicked += 1
+                    click_sum_mu += SPCM1_OtherNode_click_time
+
+                if n_clicked > 0:
+                    n_click_attempts += 1
+
+                if n_clicked == 1 and not prep_cycle:  ### _2: never in a preparation cycle
+                    ### HERALD: exactly one click. The mapping plays at that
+                    ### click + the lead, as the atom-atom trace plays at the
+                    ### mean of its two clicks + the lead. Nothing between the
+                    ### photon reads and this at_mu: no resync, no RPC, no input
+                    ### read. The mapping lead (t_start_MW_mapping_mu) is the
+                    ### slack it has.
+                    at_mu(click_sum_mu + mapping_lead_mu)
+                    self.core_dma.playback_handle(mapping_handle)
+                    heralded = True
+                    herald_t1_mu = t1
+                    herald_t_end_mu = t_end_SPCM
+                    herald_SPCM0_mu = SPCM0_click_time
+                    herald_SPCM1_mu = SPCM1_click_time
+                    herald_SPCM0_OtherNode_mu = SPCM0_OtherNode_click_time
+                    herald_SPCM1_OtherNode_mu = SPCM1_OtherNode_click_time
+                    herald_attempt = excitation_attempt
+                    break
+
+                ### No herald: drain every clicked channel's extra edges, or
+                ### they return as false early clicks in a later attempt
+                if SPCM0_click_time > 0: self.ttl_SPCM0.count(t_end_SPCM)
+                if SPCM1_click_time > 0: self.ttl_SPCM1.count(t_end_SPCM)
+                if SPCM0_OtherNode_click_time > 0: self.ttl_SPCM0_OtherNode.count(t_end_SPCM)
+                if SPCM1_OtherNode_click_time > 0: self.ttl_SPCM1_OtherNode.count(t_end_SPCM)
+
+                ### Any other click (two, three or four SPCMs) ends this
+                ### cycle's attempts too: the next attempt runs only after one
+                ### with no click at all, so both nodes' atom-photon
+                ### entanglement comes from the same attempt. On to
+                ### the atom check, recooling and the next pumping, as after
+                ### the last attempt.
+                if n_clicked > 0:
+                    break
+
+                delay(5 * us)
+
+            if heralded:
+                break
+
+            ### Independent schedules; cycle numbers here are one-based.
+            recooling_due = do_recooling and (excitation_cycle + 1) % recool_every_n_OP == 0
+            atom_check_due = (excitation_cycle + 1) % atom_check_every_n == 0
+
+            ### ZZ_3 COIL RESET (parity_3), after EVERY non-herald cycle, as between
+            ### two parity_11 passes (see the ZZ_3 block and ZZ_3_COIL_RESET_DWELL):
+            ### a. 1 ms more at the OP field (parity_11's delay before its
+            ###    second_shot, experiment_functions.py 6940);
+            ### b. the PGC coils, both nodes, 0.4 ms settle -- now every cycle;
+            ### c. dark at the PGC field until the coils will have sat at PGC for
+            ###    ZZ_3_COIL_RESET_DWELL when the next OP trace starts. The light
+            ###    below (recool, check, post-check recool) is subtracted so it
+            ###    still runs last; its switching edges (~0.3 ms) are not.
+            self.core.break_realtime()
+            ### _2: the preparation cycle's excitation trace has played: the
+            ### gated GRIN2 RF goes back on here, 1 ms before the PGC coils
+            if prep_cycle and excitation_cycle == n_prep - 1:
+                if prep_gate_Node1:
+                    self.dds_GRIN2_Node1.sw.on()
+                if prep_gate_Node2:
+                    self.dds_GRIN2_Node2.sw.on()
+            delay(1 * ms)
+            _atom_atom_prepare_PGC_field_both_nodes(self)
+            t_coil_reset_wait = ZZ_3_COIL_RESET_DWELL - 0.4 * ms
+            if recooling_due:
+                t_coil_reset_wait -= self.t_recooling
+            if atom_check_due:
+                t_coil_reset_wait -= t_atom_check
+                if do_recooling:
+                    t_coil_reset_wait -= self.t_recooling
+            if t_coil_reset_wait > 0.0:
+                delay(t_coil_reset_wait)
+
+            ### 1. Periodic recooling, independently of atom checking.
+            if recooling_due:
+                self.core_dma.playback_handle(recooling_handle)
+                delay(5 * us)
+
+            ### 2. Periodic atom check. PGC coils are already settled above.
+            if atom_check_due:
+                self.dds_cooling_DP_Node1.set(frequency=self.f_cooling_DP_RO_Node1, amplitude=self.ampl_cooling_DP_RO_Node1)
+                self.dds_cooling_DP_Node2.set(frequency=self.f_cooling_DP_RO_Node2, amplitude=self.ampl_cooling_DP_RO_Node2)
+                delay(5 * us)
+
+                ### fiber AOMs first, then the light reaches both atoms on one timestamp
+                self.dds_AOM_A1_Node1.sw.on()
+                self.dds_AOM_A1_Node2.sw.on()
+                self.dds_AOM_A2_Node1.sw.on()
+                self.dds_AOM_A2_Node2.sw.on()
+                delay(5 * us)
+                self.dds_AOM_A3_Node1.sw.on()
+                self.dds_AOM_A3_Node2.sw.on()
+                self.dds_AOM_A4_Node1.sw.on()
+                self.dds_AOM_A4_Node2.sw.on()
+                delay(5 * us)
+                if not self.PGC_and_RO_with_on_chip_beams_Node1:
+                    self.dds_AOM_A5_Node1.sw.on()
+                    self.dds_AOM_A6_Node1.sw.on()
+                else:
+                    self.dds_AOM_A5_Node1.sw.off()
+                    self.dds_AOM_A6_Node1.sw.off()
+                if not self.PGC_and_RO_with_on_chip_beams_Node2:
+                    self.dds_AOM_A5_Node2.sw.on()
+                    self.dds_AOM_A6_Node2.sw.on()
+                else:
+                    self.dds_AOM_A5_Node2.sw.off()
+                    self.dds_AOM_A6_Node2.sw.off()
+                delay(5 * us)
+                self.dds_cooling_DP_Node1.sw.on()
+                self.dds_cooling_DP_Node2.sw.on()
+                self.ttl_repump_switch_Node1.off()
+                self.ttl_repump_switch_Node2.off()
+                delay(1 * us)
+
+                with parallel:
+                    self.ttl_SPCM0_counter.gate_rising(t_atom_check)
+                    self.ttl_SPCM1_counter.gate_rising(t_atom_check)
+                    self.ttl_SPCM0_OtherNode_counter.gate_rising(t_atom_check)
+                    self.ttl_SPCM1_OtherNode_counter.gate_rising(t_atom_check)
+
+                AllSPCMs_RO_atom_check = int(self.ttl_SPCM0_counter.fetch_count()
+                                             + self.ttl_SPCM1_counter.fetch_count()
+                                             + self.ttl_SPCM0_OtherNode_counter.fetch_count()
+                                             + self.ttl_SPCM1_OtherNode_counter.fetch_count())
+                AllSPCMs_RO_atom_check_array[n_passed_atom_checks] = AllSPCMs_RO_atom_check
+
+                ### stop once either atom is lost
+                if AllSPCMs_RO_atom_check / t_atom_check < self.two_atom_threshold:
+                    delay(100 * us)
+                    break
+                n_passed_atom_checks += 1
+
+                ### The gate read returns a few us before the switch-offs
+                ### below, which sit 10 us after the gate: 20 us lead first.
+                slack = now_mu() - self.core.get_rtio_counter_mu()
+                if slack < 20000:
+                    delay_mu(20000 - slack)
+                delay(10 * us)
+                self.dds_cooling_DP_Node1.sw.off()
+                self.dds_cooling_DP_Node2.sw.off()
+                self.ttl_repump_switch_Node1.on()
+                self.ttl_repump_switch_Node2.on()
+                delay(5 * us)
+                self.dds_AOM_A1_Node1.sw.off()
+                self.dds_AOM_A1_Node2.sw.off()
+                self.dds_AOM_A2_Node1.sw.off()
+                self.dds_AOM_A2_Node2.sw.off()
+                delay(5 * us)
+                self.dds_AOM_A3_Node1.sw.off()
+                self.dds_AOM_A3_Node2.sw.off()
+                self.dds_AOM_A4_Node1.sw.off()
+                self.dds_AOM_A4_Node2.sw.off()
+                delay(5 * us)
+                if not self.PGC_and_RO_with_on_chip_beams_Node1:
+                    self.dds_AOM_A5_Node1.sw.off()
+                    self.dds_AOM_A6_Node1.sw.off()
+                if not self.PGC_and_RO_with_on_chip_beams_Node2:
+                    self.dds_AOM_A5_Node2.sw.off()
+                    self.dds_AOM_A6_Node2.sw.off()
+
+                ### resync for the next cycle's pumping trace, which sets the
+                ### OP coils itself (the switch-offs above left little slack)
+                self.core.break_realtime()
+
+                ### 3. A passed check always gets recooling when enabled,
+                ### even if the regular recooling schedule was not due.
+                ### On coincident schedules, this is deliberately a SECOND
+                ### pulse: regular recool -> check -> post-check recool.
+                ### The check left the PGC coils unchanged; only DDS settings
+                ### switch from each node's RO settings back to its PGC values.
+                if do_recooling:
+                    self.core_dma.playback_handle(recooling_handle)
+                    delay(5 * us)
+
+            delay(5 * us)
+
+        parity_RO_Node1 = 0
+        parity_RO_Node2 = 0
+        if heralded:
+            ### The mapping playback left the cursor at its end; resync only
+            ### if it fell behind, as parity_11 does.
+            self.core.break_realtime()
+            delay(5 * us)
+            self.core_dma.playback_handle(blow_away_handle)
+            delay(5 * us)
+            parity_RO_Node1, parity_RO_Node2 = two_node_alternating_windows(self)
+
+            ### The heralding channels' extra edges, drained only now, as in
+            ### parity_11, so the mapping jump above had no extra input reads
+            if herald_SPCM0_mu > 0: self.ttl_SPCM0.count(herald_t_end_mu)
+            if herald_SPCM1_mu > 0: self.ttl_SPCM1.count(herald_t_end_mu)
+            if herald_SPCM0_OtherNode_mu > 0: self.ttl_SPCM0_OtherNode.count(herald_t_end_mu)
+            if herald_SPCM1_OtherNode_mu > 0: self.ttl_SPCM1_OtherNode.count(herald_t_end_mu)
+            self.core.break_realtime()
+
+            ### one entry per herald
+            self.append_to_dataset('SPCM0_SinglePhoton', 1.0 if herald_SPCM0_mu > 0 else 0.0)
+            self.append_to_dataset('SPCM1_SinglePhoton', 1.0 if herald_SPCM1_mu > 0 else 0.0)
+            self.append_to_dataset('SPCM0_OtherNode_SinglePhoton', 1.0 if herald_SPCM0_OtherNode_mu > 0 else 0.0)
+            self.append_to_dataset('SPCM1_OtherNode_SinglePhoton', 1.0 if herald_SPCM1_OtherNode_mu > 0 else 0.0)
+            self.append_to_dataset('SPCM0_SinglePhoton_reduced_tStamps',
+                                   self.core.mu_to_seconds(herald_SPCM0_mu) if herald_SPCM0_mu > 0 else -1.0)
+            self.append_to_dataset('SPCM1_SinglePhoton_reduced_tStamps',
+                                   self.core.mu_to_seconds(herald_SPCM1_mu) if herald_SPCM1_mu > 0 else -1.0)
+            self.append_to_dataset('SPCM0_OtherNode_SinglePhoton_reduced_tStamps',
+                                   self.core.mu_to_seconds(herald_SPCM0_OtherNode_mu) if herald_SPCM0_OtherNode_mu > 0 else -1.0)
+            self.append_to_dataset('SPCM1_OtherNode_SinglePhoton_reduced_tStamps',
+                                   self.core.mu_to_seconds(herald_SPCM1_OtherNode_mu) if herald_SPCM1_OtherNode_mu > 0 else -1.0)
+            self.append_to_dataset('reference_tStamps_t1', self.core.mu_to_seconds(herald_t1_mu))
+            self.append_to_dataset('excitation_attempt_of_row', herald_attempt)
+            # New metadata has NO leading dummy row. Cycle index is zero-based:
+            # 0 = first excitation cycle after this pass's loading/first-shot stage.
+            # Append only after completed atomic readout, beside the same herald row.
+            self.append_to_dataset('excitation_cycle_of_row', excitation_cycle - n_prep)  ### _2: excitation cycles only
+            self.append_to_dataset('atom_check_every_n_of_row', atom_check_every_n)
+            self.append_to_dataset('recool_every_n_OP_of_row', recool_every_n_OP)
+            self.append_to_dataset('AllSPCMs_alternating_parity_RO_Node1', parity_RO_Node1)
+            self.append_to_dataset('AllSPCMs_alternating_parity_RO_Node2', parity_RO_Node2)
+            self.append_to_dataset('parity_angle_780_HWP_Node1', self.target_780_HWP_Node1)
+            self.append_to_dataset('parity_angle_780_HWP_Node2', self.target_780_HWP_Node2)
+            self.append_to_dataset('parity_angle_780_QWP_Node1', self.target_780_QWP_Node1)
+            self.append_to_dataset('parity_angle_780_QWP_Node2', self.target_780_QWP_Node2)
+
+            ### Actual programmed analysis settings, one row per one-click herald.
+            self.append_to_dataset('parity_MW_RF_phase_turns_Node1', self._atom_atom_phase_Node1)
+            self.append_to_dataset('parity_MW_RF_pulse_s_Node1', self.t_MW_RF_pulse_Node1)
+            self.append_to_dataset('parity_MW_RF_pi_pulse_s_Node1', self.t_MW_RF_pi_pulse_Node1)
+            self.append_to_dataset('parity_MW_RF_phase_turns_Node2', self._atom_atom_phase_Node2)
+            self.append_to_dataset('parity_MW_RF_pulse_s_Node2', self.t_MW_RF_pulse_Node2)
+            self.append_to_dataset('parity_MW_RF_pi_pulse_s_Node2', self.t_MW_RF_pi_pulse_Node2)
+
+        ### The traces baked in the A5/A6 amplitudes at record time and the
+        ### loader may have run feedback since: restore the live ones while
+        ### the RF switches are off.
+        self.core.break_realtime()
+        self.dds_AOM_A5_Node1.set(frequency=self.AOM_A5_freq_Node1, amplitude=self.stabilizer_AOM_A5_Node1.amplitude)
+        self.dds_AOM_A6_Node1.set(frequency=self.AOM_A6_freq_Node1, amplitude=self.stabilizer_AOM_A6_Node1.amplitude)
+        self.dds_AOM_A5_Node2.set(frequency=self.AOM_A5_freq_Node2, amplitude=self.stabilizer_AOM_A5_Node2.amplitude)
+        self.dds_AOM_A6_Node2.set(frequency=self.AOM_A6_freq_Node2, amplitude=self.stabilizer_AOM_A6_Node2.amplitude)
+        delay(5 * us)
+
+        self.dds_GRIN2_Node1.sw.off()
+        self.dds_GRIN2_Node2.sw.off()
+        delay(0.1 * ms)
+
+        second_shot(self)
+
+        self.dds_AOM_A1_Node1.sw.off()
+        self.dds_AOM_A1_Node2.sw.off()
+        self.dds_AOM_A2_Node1.sw.off()
+        self.dds_AOM_A2_Node2.sw.off()
+        delay(5 * us)
+        self.dds_AOM_A3_Node1.sw.off()
+        self.dds_AOM_A3_Node2.sw.off()
+        self.dds_AOM_A4_Node1.sw.off()
+        self.dds_AOM_A4_Node2.sw.off()
+        delay(5 * us)
+        self.dds_AOM_A5_Node1.sw.off()
+        self.dds_AOM_A5_Node2.sw.off()
+        self.dds_AOM_A6_Node1.sw.off()
+        self.dds_AOM_A6_Node2.sw.off()
+        delay(0.1 * ms)
+
+        ### end_measurement writes this pass's readouts at the current index
+        ### and steps it; only a herald keeps the step, as in parity_11, so
+        ### n_measurements counts heralded events.
+        measurement_this_pass = self.measurement
+        end_measurement(self)
+        if not heralded:
+            self.measurement = measurement_this_pass
+
+        self.core.break_realtime()
+
+        ### Save exactly the passed checks, including a passed final-cycle
+        ### check. Do not infer their count from the zero-based cycle index.
+        for val in AllSPCMs_RO_atom_check_array[0:n_passed_atom_checks]:
+            self.append_to_dataset('AllSPCMs_RO_atom_check', val)
+
+        self.append_to_dataset('n_photon_events', n_click_attempts)
+        self.append_to_dataset('n_excitation_cycles', excitation_cycle - n_prep)  ### _2: -1 = ended in preparation
+        ### _2: per pass, for the retention from the first shot in both arms
+        self.append_to_dataset('local_phase_pass_prep_cycles', n_prep)
+        self.append_to_dataset('local_phase_pass_heralded', 1 if heralded else 0)
+        self.append_to_dataset('local_phase_pass_checks_passed', n_passed_atom_checks)
+        self.core.break_realtime()
+
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.append_to_dataset('n_passes_per_iteration', n_passes)
+
+
+def Two_nodes_atom_atom_local_phase_2_experiment(self):
+    """Local phase reference with an optional PREPARATION-ONLY cycle (2026-11-30, Node2 Stage 1 pilot).
+
+    Two_nodes_atom_atom_local_phase_experiment with three changes; its
+    docstring applies otherwise (one excited node, the idle node's
+    p_GRIN2_excitation = -150.0, the one-click herald, the coil reset).
+
+    1. THE CONDITION per scan point: dummy_variable = 1000 x condition + the
+       EXCITED node's RF phase in turns, [0, 1); the idle node's phase is 0.
+           condition 0: arm A (the current sequence), X readout (pi/2)
+           condition 1: arm B (one preparation-only cycle), X readout
+           condition 2: arm A, Z readout (no analysis pulse on the excited node)
+           condition 3: arm B, Z readout
+       So A and B points interleave inside one run, i.e. one calibration
+       epoch. The idle node always plays its pi/2 analysis. Z needs the Z
+       photon plates (the run's node dictionary); nothing here moves plates.
+    2. THE KERNEL: _run_atom_atom_local_phase_scan_ZZ_3_2 with
+       _local_phase_prep_cycles = 0 (arm A: _run_atom_atom_local_phase_scan_ZZ_3
+       event for event) or 1 (arm B: one complete cycle with the excited node's
+       GRIN2 RF off before the first excitation cycle of every pass; no herald
+       from it). See the kernel's docstring.
+    3. THE RECORDS. Per herald, host-side after the scan point:
+       local_phase_condition_of_row, local_phase_prep_cycles_of_row (physical
+       preparation cycles before the pass's first excitation cycle),
+       local_phase_readout_Z_of_row, the PROGRAMMED leads
+       local_phase_lead_mu_Node1_of_row / _Node2_of_row and the playback lead
+       local_phase_playback_lead_mu_of_row (their minimum, after the herald
+       click), and the excited node's calibration in use
+       (local_phase_f11_Hz_of_row, local_phase_f_m11_Hz_of_row,
+       local_phase_f_MW_RF_Hz_of_row, local_phase_t_MW11_s_of_row).
+       excitation_cycle_of_row is the ACCEPTED excitation-cycle index (0 = the
+       first excitation cycle). Per pass (kernel): local_phase_pass_prep_cycles,
+       local_phase_pass_heralded, local_phase_pass_checks_passed. Per scan
+       point: local_phase_point_condition, local_phase_point_t_start_s /
+       _t_end_s (host clock around the kernel call, compile included) and
+       local_phase_point_heralds. All of these are programmed values or
+       recorded outcomes: command timing reconstructed from them is an
+       analysis step, and none of it is a measured hardware latency.
+
+    Host-side, no @kernel.
+    """
+    import math
+    import time
+
+    # dummy_variable = 1000 x condition + the excited node's phase in TURNS
+    value = float(self.dummy_variable)
+    if not math.isfinite(value) or not 0.0 <= value < 4000.0:
+        raise ValueError("dummy_variable = 1000 x condition + the excited node's phase in TURNS (condition 0 A/X, "
+                         "1 B/X, 2 A/Z, 3 B/Z; 1000.25 = arm B, X readout, 0.25 turn): use [0, 4000).")
+    condition = int(math.floor(value / 1000.0))
+    phase = round(value - 1000.0 * condition, 12)
+    if not 0.0 <= phase < 1.0:
+        raise ValueError("dummy_variable: the part below the thousands is the excited node's phase in turns, [0, 1).")
+    n_prep = condition % 2
+    z_readout = condition >= 2
+    # Existing GVS resolves these names before calling the host entry point.
+    if getattr(self, "scan_variable1", None) not in (None, "dummy_variable"):
+        raise ValueError("For this entry point scan dummy_variable only.")
+    if getattr(self, "scan_variable2", None) is not None:
+        raise ValueError("Leave scan_variable2_name empty: dummy_variable carries the condition and the phase.")
+
+    # LOCAL MODE: exactly one node's excitation on; the idle node's is off by
+    # the run-only override p_GRIN2_excitation = -150.0 in its node dictionary.
+    excited = [node for node in ("Node1", "Node2")
+               if float(getattr(self, "p_GRIN2_excitation_" + node)) > LOCAL_PHASE_EXCITATION_OFF_DB]
+    if len(excited) != 1:
+        raise ValueError("Local phase scan: exactly one node's excitation must be on. Override the idle "
+                         "node's p_GRIN2_excitation = -150.0 in its node dictionary.")
+    excited_node = excited[0]
+    pi1 = float(self.t_MW_RF_pi_pulse_Node1)
+    pi2 = float(self.t_MW_RF_pi_pulse_Node2)
+    if (not math.isfinite(pi1) or pi1 <= 0.0
+            or not math.isfinite(pi2) or pi2 <= 0.0):
+        raise ValueError("Calibrate positive t_MW_RF_pi_pulse_Node1 and Node2 first.")
+    pulse1, pulse2 = 0.5 * pi1, 0.5 * pi2
+    if (self.core.seconds_to_mu(pulse1) <= 0
+            or self.core.seconds_to_mu(pulse2) <= 0):
+        raise ValueError("Each pi/2 analysis pulse must span at least one machine unit.")
+    if z_readout:
+        # Z readout: no analysis pulse on the excited node (the recorder plays
+        # MW+RF only for a positive pulse); the idle node keeps its pi/2
+        if excited_node == "Node1":
+            pulse1 = 0.0
+        else:
+            pulse2 = 0.0
+    phase1 = phase if excited_node == "Node1" else 0.0
+    phase2 = phase if excited_node == "Node2" else 0.0
+    for name in ("atom_check_every_n", "recool_every_n_OP"):
+        interval = float(getattr(self, name))
+        if not math.isfinite(interval) or interval < 1 or int(interval) != interval:
+            raise ValueError(name + " must be a positive integer.")
+    cooling = float(self.t_recooling)
+    if not math.isfinite(cooling) or cooling <= 0.0:
+        raise ValueError("This experiment requires t_recooling > 0: recooling follows every passed atom check.")
+
+    metadata = (
+        "excitation_cycle_of_row", "atom_check_every_n_of_row", "recool_every_n_OP_of_row",
+        "parity_MW_RF_phase_turns_Node1", "parity_MW_RF_phase_turns_Node2",
+        "parity_MW_RF_pulse_s_Node1", "parity_MW_RF_pulse_s_Node2",
+        "parity_MW_RF_pi_pulse_s_Node1", "parity_MW_RF_pi_pulse_s_Node2",
+    )
+    lead1 = int(self.t_start_MW_mapping_mu_Node1)
+    lead2 = int(self.t_start_MW_mapping_mu_Node2)
+    row_values = (
+        ("local_phase_condition_of_row", condition),
+        ("local_phase_prep_cycles_of_row", n_prep),
+        ("local_phase_readout_Z_of_row", 1 if z_readout else 0),
+        ("local_phase_lead_mu_Node1_of_row", lead1),
+        ("local_phase_lead_mu_Node2_of_row", lead2),
+        ("local_phase_playback_lead_mu_of_row", min(lead1, lead2)),
+        ("local_phase_f11_Hz_of_row", float(getattr(self, "f_microwaves_11_dds_" + excited_node))),
+        ("local_phase_f_m11_Hz_of_row", float(getattr(self, "f_microwaves_m11_dds_" + excited_node))),
+        ("local_phase_f_MW_RF_Hz_of_row", float(getattr(self, "f_MW_RF_dds_" + excited_node))),
+        ("local_phase_t_MW11_s_of_row", float(getattr(self, "t_microwave_11_pulse_" + excited_node))),
+    )
+    per_pass = ("local_phase_pass_prep_cycles", "local_phase_pass_heralded", "local_phase_pass_checks_passed")
+    per_point = ("local_phase_point_condition", "local_phase_point_t_start_s", "local_phase_point_t_end_s",
+                 "local_phase_point_heralds")
+    # These existing angle lists have NO leading dummy row in the current Base.
+    # Using their length distinguishes a new run/retry from the next scan point.
+    angles = self.get_dataset("parity_angle_780_HWP_Node1", archive=False)
+    n_before = len(angles)
+    if n_before == 0:
+        # Reset stale master-side arrays from any earlier RID as well.
+        for key in metadata + tuple(key for key, _ in row_values) + per_pass + per_point:
+            self.set_dataset(key, [], broadcast=True, persist=False, archive=True)
+    else:
+        for key in metadata + tuple(key for key, _ in row_values):
+            value = self.get_dataset(key, default=None, archive=False)
+            if value is None or len(value) != n_before:
+                raise ValueError("Per-herald metadata is absent or misaligned: " + key)
+    pass_lengths = {key: len(self.get_dataset(key, default=[], archive=False)) for key in per_pass}
+
+    settings = {
+        "t_MW_RF_pulse_Node1": pulse1,
+        "t_MW_RF_pulse_Node2": pulse2,
+    }
+    saved = {key: getattr(self, key) for key in settings}
+    # Private, run-local inputs to the kernel/recorder; not persistent variables.
+    self._atom_atom_phase_Node1 = phase1
+    self._atom_atom_phase_Node2 = phase2
+    self._local_phase_prep_cycles = n_prep
+    self._local_phase_prep_gate_Node1 = excited_node == "Node1"
+    self._local_phase_prep_gate_Node2 = excited_node == "Node2"
+    try:
+        for key, value in settings.items():
+            setattr(self, key, value)
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+        for key, value in (
+            ("atom_check_every_n_two_nodes", int(self.atom_check_every_n)),
+            ("recool_every_n_OP_two_nodes", int(self.recool_every_n_OP)),
+            ("phase_MW_RF_turns_Node1", phase1),
+            ("phase_MW_RF_turns_Node2", phase2),
+            ("atomic_parity_basis", "local_Z_readout" if z_readout else "local_equatorial_phase_scan"),
+            ("atomic_parity_phase_source", "dummy_variable_1000xcondition_plus_excited_node_phase_in_turns"),
+            ("atomic_parity_code_version", "20261130_local_phase_prep_cycle_v1"),
+            ("atomic_parity_base_commit", "d6cb5ee84787ed1315a26d78f895fe28f072bcf3"),
+            ("atomic_parity_mode", "local_one_click_herald"),
+            ("atomic_parity_excited_node", excited_node),
+            ("atom_atom_herald_clicks", 1),
+            ("atom_atom_mapping_reference", "herald_click"),
+            ("recooling_reuses_atom_check_PGC_field", True),
+            ("atom_atom_maintenance_order",
+             "coil_reset_every_cycle_then_periodic_recool_then_check_then_recool_if_passed"),
+            ("atom_atom_coil_reset_PGC_dwell_s", ZZ_3_COIL_RESET_DWELL),
+            ("atom_atom_PGC_settle_s", 0.4 * ms),
+            ("excitation_cycle_index_base", 0),
+            ("atom_atom_cycle_log_version", "20261111_v2_unseeded"),
+            ("local_phase_condition_encoding",
+             "dummy_variable = 1000 x condition + excited-node phase (turns); 0 A/X, 1 B/X, 2 A/Z, 3 B/Z"),
+            ("local_phase_prep_cycle_definition",
+             "complete cycle with the excited node's GRIN2 RF off: OP, excitation trace and photon reads (no "
+             "herald), 1 ms at the OP field, coil reset dwell, recool, atom check, recool"),
+        ):
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+        # Scalars describe the last point. The kernel appends the metadata above
+        # per herald AFTER BA and fluorescence, never on the herald path.
+        t_start = time.time()
+        _run_atom_atom_local_phase_scan_ZZ_3_2(self)
+        t_end = time.time()
+    except _AtomAtomPhaseRTIOUnderflow:
+        # As in Two_nodes_atom_atom_local_phase_experiment, plus the per-pass
+        # arrays (trimmed to their length at this point's start).
+        if getattr(self, "enable_Catch_UnderFlow", False):
+            for key in metadata:
+                values = self.get_dataset(key, archive=False)
+                self.set_dataset(key, list(values[:n_before]),
+                                 broadcast=True, persist=False, archive=True)
+            for key, length in pass_lengths.items():
+                values = self.get_dataset(key, default=[], archive=False)
+                self.set_dataset(key, list(values[:length]),
+                                 broadcast=True, persist=False, archive=True)
+        raise
+    finally:
+        # Do not make the temporary analysis-pulse durations new live defaults.
+        for key, value in saved.items():
+            setattr(self, key, value)
+
+    # Host-side records of this completed scan point: one row per new herald.
+    n_new = len(self.get_dataset("parity_angle_780_HWP_Node1", archive=False)) - n_before
+    for _ in range(n_new):
+        for key, value in row_values:
+            self.append_to_dataset(key, value)
+    for key, value in (("local_phase_point_condition", condition), ("local_phase_point_t_start_s", t_start),
+                       ("local_phase_point_t_end_s", t_end), ("local_phase_point_heralds", n_new)):
+        self.append_to_dataset(key, value)
