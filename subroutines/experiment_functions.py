@@ -11489,3 +11489,756 @@ def holding_echo_DD_MWRFm11_experiment(self):
     self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
     self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
     self.dds_microwaves.sw.off()
+
+
+###############################################################################
+# FORT trap frequency by parametric amplitude modulation from the FORT DDS RAM (2026-12-04)
+###############################################################################
+
+### artiq.coredevice.ad9910.RAM_MODE_CONT_RAMPUP ("continuous recirculate"); RAM_DEST_ASF is imported at the top
+TF_RAM_MODE_CONT_RAMPUP = 4
+### constant amplitude words at each end of the RAM table; the unmodulated control plays words 0..3
+TF_N_CONST_WORDS = 4
+### at most 264 words per write_ram: the CPU writes ~0.71 us per word against 0.536 us of timeline (emulated slack >= 31 us at 0.8 us per word)
+TF_N_MOD_WORDS_MAX = 256
+TF_MIN_WORDS_PER_PERIOD = 24
+### row i of a scan point is an unmodulated control iff i % TF_CONTROL_PERIOD == TF_CONTROL_SLOT
+TF_CONTROL_PERIOD = 5
+TF_CONTROL_SLOT = 2
+### time at the modulation level before the window (single tone)
+TF_DWELL_S = 1e-3
+### timeline from the end of the entry set() to the exit IO_UPDATE that is not in the delay (exit SPI writes)
+TF_EXIT_LEAD_MU = 1960
+TF_CODE_VERSION = "20261204_trap_frequency_RAM_AM_v1"
+
+TF_POINT_DATASETS_HOST = (
+    "tf_level_of_point", "tf_f_mod_target_Hz_of_point", "tf_f_mod_Hz_of_point", "tf_ram_periods_of_point",
+    "tf_ram_mod_words_of_point", "tf_ram_step_of_point", "tf_ram_words_of_point", "tf_m_RF_of_point",
+    "tf_t_mod_requested_s_of_point", "tf_t_window_s_of_point", "tf_n_periods_of_point",
+)
+TF_POINT_DATASETS_KERNEL = (
+    "tf_ram_amplitude_of_point", "tf_amplitude_loading_of_point", "tf_amplitude_science_of_point",
+    "tf_amplitude_holding_of_point", "tf_APD_V_of_point", "tf_APD_plus_V_of_point", "tf_APD_minus_V_of_point",
+    "tf_APD_dark_V_of_point", "tf_n_stale_rows_of_point", "tf_first_stale_row_of_point",
+)
+
+
+def tf_ram_plan(f_target, t_dds):
+    """RAM synthesis for a target modulation frequency: P periods in Nm words played at a step of M t_DDS, so
+    f = P / (Nm M t_DDS). Returns (P, Nm, M, f_actual) with the smallest frequency error, ties broken by more words
+    per period; Nm <= TF_N_MOD_WORDS_MAX and Nm / P >= TF_MIN_WORDS_PER_PERIOD."""
+    best = None
+    for P in range(1, 5):
+        for Nm in range(TF_MIN_WORDS_PER_PERIOD * P, TF_N_MOD_WORDS_MAX + 1):
+            M = int(round(P / (f_target * Nm * t_dds)))
+            if M < 1 or M > 65535:
+                continue
+            f = P / (Nm * M * t_dds)
+            key = (round(abs(f / f_target - 1.0), 7), -Nm / P)
+            if best is None or key < best[0]:
+                best = (key, P, Nm, M, f)
+    if best is None:
+        raise ValueError("No RAM plan for f_mod = %g Hz" % f_target)
+    return best[1], best[2], best[3], best[4]
+
+
+def tf_ram_table(P, Nm):
+    """Relative modulation of every RAM word: 0 for the TF_N_CONST_WORDS constant words at each end, sin(2 pi P
+    (j + 1/2) / Nm) for the Nm modulated words. The layout is symmetric, so the regions keep their addresses whichever
+    end of the profile range write_ram fills first; the half-word offset keeps the first and last modulated words near
+    the mean."""
+    mod = [math.sin(2.0 * math.pi * P * (j + 0.5) / Nm) for j in range(Nm)]
+    return [0.0] * TF_N_CONST_WORDS + mod + [0.0] * TF_N_CONST_WORDS
+
+
+def trap_frequency_RAM_AM_science_experiment(self):
+    """FORT trap-frequency spectroscopy at the SCIENCE set point (amplitudes[1]) by parametric amplitude
+    modulation from the FORT DDS RAM. Host entry point; see _trap_frequency_RAM_AM_host. Do not add @kernel."""
+    _trap_frequency_RAM_AM_host(self, 1)
+
+
+def trap_frequency_RAM_AM_holding_experiment(self):
+    """FORT trap-frequency spectroscopy at the HOLDING set point (amplitudes[2], the Hahn storage level) by
+    parametric amplitude modulation from the FORT DDS RAM. Host entry point; see _trap_frequency_RAM_AM_host.
+    Do not add @kernel."""
+    _trap_frequency_RAM_AM_host(self, 2)
+
+
+def _trap_frequency_RAM_AM_host(self, level):
+    """Host part of trap_frequency_RAM_AM_{science,holding}_experiment (no new ExperimentVariables):
+        f_Rigol_modulation (Hz, per node; scan variable 1): target modulation frequency f_mod
+        dummy_variable (global): RF amplitude modulation fraction m (peak), 0 < m <= 0.3. The FORT DDS amplitude is
+            a0 (1 + m sin(2 pi f t)); m is NOT the optical modulation depth (the AOM chain is non-linear): every point
+            records the static APD at a0 and a0 (1 +- m) to map it
+        t_FORT_modulation (s, per node): requested window; the played window is a whole number of periods
+        t_FORT_drop (s, per node, optional): release after the window (energy filter), as atom_loading_2
+    Per scan point: feedback (set points written first), APD at a0 / a0 (1 + m) / a0 (1 - m) / dark, RAM load with the
+    FORT RF switched off (no atom is held: the loader starts fresh), then n_measurements rows. Row i is an unmodulated
+    control iff i % TF_CONTROL_PERIOD == TF_CONTROL_SLOT: the same RAM entry, window and exit playing the constant
+    words. Per row: load (confirm loop), first shot (science), cooling beams off, [holding: abrupt step to
+    amplitudes[2]], TF_DWELL_S, RAM window, exit straight to the science single tone (amplitudes[1]), [t_FORT_drop],
+    t_delay_between_shots, second shot, end_measurement.
+    RAM entry: set_profile_ram (profile 7, continuous recirculate) + set_cfr1(RAM on, ASF destination) + set(f_FORT,
+    ram_destination=RAM_DEST_ASF) (FTW / POW registers): one IO_UPDATE applies all three and starts the playback.
+    RAM exit: set_cfr1(RAM off) + set(f_FORT, amplitudes[1]): one IO_UPDATE. Nothing else is written to the FORT's
+    Urukul between the two (a board-mate IO_UPDATE would restart the playback). The RAM amplitude a0 is baked in after
+    the point's feedback; rows after a loader feedback re-run are counted as stale (tf_n_stale_rows_of_point)."""
+    f_target = float(self.f_Rigol_modulation)
+    m = float(self.dummy_variable)
+    t_mod = float(self.t_FORT_modulation)
+    if not (math.isfinite(f_target) and 5e3 <= f_target <= 1e6):
+        raise ValueError("f_Rigol_modulation is the modulation frequency in Hz: 5 kHz to 1 MHz.")
+    if not (math.isfinite(m) and 0.0 < m <= 0.3):
+        raise ValueError("dummy_variable is the RF amplitude modulation fraction m: 0 < m <= 0.3.")
+    if not (math.isfinite(t_mod) and 50e-6 <= t_mod <= 0.1):
+        raise ValueError("t_FORT_modulation is the modulation window in s: 50 us to 100 ms.")
+    if not self.enable_laser_feedback:
+        raise ValueError("enable_laser_feedback must be True (else the science and holding amplitudes are 0).")
+    if level == 2 and not self.set_point_FORT_APD_holding > 0.0:
+        raise ValueError("set_point_FORT_APD_holding must be > 0.")
+    if self.n_measurements % TF_CONTROL_PERIOD != 0:
+        raise ValueError("n_measurements must be a multiple of %d (one control per %d rows)."
+                         % (TF_CONTROL_PERIOD, TF_CONTROL_PERIOD))
+    if not str(getattr(self, "scan_variable1", None) or "f_Rigol_modulation").startswith("f_Rigol_modulation"):
+        raise ValueError("Scan f_Rigol_modulation (the modulation frequency) as scan variable 1.")
+
+    t_dds = 4.0 / float(self.dds_FORT.sysclk)
+    P, Nm, M, f_act = tf_ram_plan(f_target, t_dds)
+    table = tf_ram_table(P, Nm)
+    n_periods = max(1, int(round(t_mod * f_act)))
+    t_window = n_periods / f_act
+    window_mu = int(round(t_window * 1e9)) - TF_EXIT_LEAD_MU
+    if window_mu <= 0:
+        raise ValueError("Modulation window shorter than the RAM exit.")
+
+    if not getattr(self, "_tf_initialized", False):
+        for key in TF_POINT_DATASETS_HOST + TF_POINT_DATASETS_KERNEL:
+            self.set_dataset(key, [], broadcast=False, persist=False, archive=True)
+        for key, value in (
+            ("tf_code_version", TF_CODE_VERSION),
+            ("tf_control_rule", "row i of a scan point is an unmodulated control iff i %% %d == %d"
+             % (TF_CONTROL_PERIOD, TF_CONTROL_SLOT)),
+            ("tf_waveform", "RAM words a0 (1 + m s_k): s_k = 0 for %d constant words at each end, sin(2 pi P (j + 1/2)"
+             " / Nm) for the Nm modulated words; continuous recirculate at step M; f = P / (Nm M t_DDS); the"
+             " control plays words 0..%d" % (TF_N_CONST_WORDS, TF_N_CONST_WORDS - 1)),
+            ("tf_t_DDS_s", t_dds),
+            ("tf_exit_lead_mu", TF_EXIT_LEAD_MU),
+            ("tf_dwell_s", TF_DWELL_S),
+        ):
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+        self._tf_initialized = True
+
+    # Private, run-local inputs to the kernel; not experiment variables.
+    self._tf_level = int(level)
+    self._tf_m = m
+    self._tf_table = table
+    self._tf_n_words = len(table)
+    self._tf_step = int(M)
+    self._tf_mod_start = TF_N_CONST_WORDS
+    self._tf_mod_end = TF_N_CONST_WORDS + Nm - 1
+    self._tf_ctrl_end = TF_N_CONST_WORDS - 1
+    self._tf_window_mu = np.int64(window_mu)
+    self._tf_dwell = TF_DWELL_S
+    self._tf_ctrl_period = TF_CONTROL_PERIOD
+    self._tf_ctrl_slot = TF_CONTROL_SLOT
+
+    _trap_frequency_RAM_AM_kernel(self)
+
+    # Per-point records, after the kernel returned (an underflow retry appends nothing twice).
+    for key, value in (
+        ("tf_level_of_point", int(level)), ("tf_f_mod_target_Hz_of_point", f_target), ("tf_f_mod_Hz_of_point", f_act),
+        ("tf_ram_periods_of_point", int(P)), ("tf_ram_mod_words_of_point", int(Nm)), ("tf_ram_step_of_point", int(M)),
+        ("tf_ram_words_of_point", len(table)), ("tf_m_RF_of_point", m), ("tf_t_mod_requested_s_of_point", t_mod),
+        ("tf_t_window_s_of_point", t_window), ("tf_n_periods_of_point", n_periods),
+    ):
+        self.append_to_dataset(key, value)
+
+
+@kernel
+def _trap_frequency_RAM_AM_kernel(self):
+    """Kernel of trap_frequency_RAM_AM_{science,holding}_experiment; inputs from _trap_frequency_RAM_AM_host."""
+    self.core.reset()
+    delay(1 * ms)
+    self.require_D1_lock_to_advance = False  # override experiment variable
+
+    ### this scan point's set points, written before the feedback (the stabilizer copied the stored ones at prepare,
+    ### so an overridden set point would not reach the loop otherwise)
+    self.stabilizer_FORT.set_points[1] = self.set_point_FORT_APD_science
+    self.stabilizer_FORT.set_points[2] = self.set_point_FORT_APD_holding
+
+    self.n_feedback_per_iteration = 2
+    self.n_atom_loaded_per_iteration = 0
+
+    delay(0.1 * ms)  ### necessary to avoid underflow
+    ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+    self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+    delay(0.1 * ms)
+    run_feedback_and_record_FORT_MM_power(self)
+    delay(1 * ms)
+
+    level = self._tf_level
+    m = self._tf_m
+    a0 = self.stabilizer_FORT.amplitudes[level]
+    a_fb0 = self.stabilizer_FORT.amplitudes[0]
+    a_fb1 = self.stabilizer_FORT.amplitudes[1]
+    a_fb2 = self.stabilizer_FORT.amplitudes[2]
+    if a0 <= 0.0:
+        raise ValueError("The stabilized FORT amplitude at the modulation level is not positive.")
+    if a0 * (1.0 + m) > self.stabilizer_FORT.max_ampl:
+        raise ValueError("The RAM peak amplitude a0 (1 + m) exceeds the FORT max_ampl.")
+
+    ### static FORT APD at a0, a0 (1 + m), a0 (1 - m) and dark (RF off, MOT AOMs on), 200 samples each: the local
+    ### RF -> optical response that maps m to the optical modulation depth
+    APD_buf = np.array([0.0] * 8)
+    apd = [0.0, 0.0, 0.0, 0.0]
+    for j in range(4):
+        if j < 3:
+            amp = a0
+            if j == 1:
+                amp = a0 * (1.0 + m)
+            if j == 2:
+                amp = a0 * (1.0 - m)
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=amp)
+            self.dds_FORT.sw.on()
+        else:
+            self.dds_FORT.sw.off()
+        delay(1 * ms)
+        acc = 0.0
+        for i in range(200):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            acc += APD_buf[6]
+        apd[j] = acc / 200
+    self.core.break_realtime()
+    delay(1 * ms)
+
+    ### RAM load with the FORT RF switched off: profile 7 holds the RAM range from this IO_UPDATE until the single
+    ### tone below (read as a single tone it is ~0 amplitude). No atom is held at this point.
+    n = self._tf_n_words
+    ram_amp = [0.0] * n
+    for i in range(n):
+        ram_amp[i] = a0 * (1.0 + m * self._tf_table[i])
+    ram_words = [0] * n
+    self.dds_FORT.amplitude_to_ram(ram_amp, ram_words)
+    self.core.break_realtime()
+    delay(1 * ms)
+    self.dds_FORT.sw.off()
+    self.dds_FORT.set_cfr1(ram_enable=0)
+    self.dds_FORT.set_profile_ram(start=0, end=n - 1, step=self._tf_step, profile=7, mode=TF_RAM_MODE_CONT_RAMPUP)
+    self.dds_FORT.cpld.io_update.pulse_mu(8)
+    self.dds_FORT.write_ram(ram_words)
+    self.core.break_realtime()  ### write_ram leaves <= 67 us of slack
+    delay(1 * ms)
+    self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)  ### single tone (loading)
+    self.dds_FORT.sw.on()
+    self.AllSPCMs_RO2 = 0  ### the trap was dark: the loader must not recycle
+    delay(1 * ms)
+
+    n_stale = 0
+    first_stale = -1
+    self.measurement = 0  # advances in end_measurement
+    try:
+        while self.measurement < self.n_measurements:
+            delay(10 * ms)
+
+            if self.advance_if_atom_in_first_shot:
+                ### as atom_loading_2_experiment: keep a measurement only once the first shot saw an atom
+                atom_confirmed = False
+                confirm_tries = 0
+                while (not atom_confirmed
+                       and confirm_tries < self.max_loading_rounds):
+                    confirm_tries += 1
+
+                    load_until_atom_smooth_FORT_recycle(self)
+
+                    delay(1 * ms)
+                    first_shot(self)
+
+                    if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                            > self.single_atom_threshold):
+                        atom_confirmed = True
+                    else:
+                        self.AllSPCMs_RO2 = 0
+                        self.core.break_realtime()
+
+                self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+                self.core.break_realtime()
+
+            else:
+                load_until_atom_smooth_FORT_recycle(self)
+
+                delay(1 * ms)
+                first_shot(self)
+
+            ### first_shot doesn't turn off the fiber AOMs
+            self.dds_AOM_A1.sw.off()
+            self.dds_AOM_A2.sw.off()
+            self.dds_AOM_A3.sw.off()
+            self.dds_AOM_A4.sw.off()
+            delay(0.1 * ms)
+            if not self.PGC_and_RO_with_on_chip_beams:
+                self.dds_AOM_A5.sw.off()
+                self.dds_AOM_A6.sw.off()
+
+            is_control = (self.measurement % self._tf_ctrl_period) == self._tf_ctrl_slot
+            if self.stabilizer_FORT.amplitudes[level] != a0:
+                n_stale += 1
+                if first_stale < 0:
+                    first_stale = self.measurement
+
+            if level == 2:
+                ### holding entry: abrupt step, as holding_echo_DD_MWRFm11_experiment
+                self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+            delay(self._tf_dwell)
+
+            ### RAM entry: profile 7 = the modulated (or, for a control, the constant) word range, CFR1 RAM on with
+            ### the ASF destination, FTW / POW registers = f_FORT / 0; the set's IO_UPDATE applies all three and the
+            ### playback starts there
+            if is_control:
+                self.dds_FORT.set_profile_ram(start=0, end=self._tf_ctrl_end, step=self._tf_step, profile=7,
+                                              mode=TF_RAM_MODE_CONT_RAMPUP)
+            else:
+                self.dds_FORT.set_profile_ram(start=self._tf_mod_start, end=self._tf_mod_end, step=self._tf_step,
+                                              profile=7, mode=TF_RAM_MODE_CONT_RAMPUP)
+            self.dds_FORT.set_cfr1(ram_enable=1, ram_destination=RAM_DEST_ASF)
+            self.dds_FORT.set(frequency=self.f_FORT, ram_destination=RAM_DEST_ASF)
+            delay_mu(self._tf_window_mu)
+            ### RAM exit straight to the science single tone: CFR1 RAM off (buffered), then the profile 7 single tone;
+            ### one IO_UPDATE applies both (for holding this is also the abrupt holding exit)
+            self.dds_FORT.set_cfr1(ram_enable=0)
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+            if self.t_FORT_drop > 0:
+                self.dds_FORT.sw.off()
+                delay(self.t_FORT_drop)
+                self.dds_FORT.sw.on()
+
+            delay(self.t_delay_between_shots)
+            second_shot(self)
+
+            end_measurement(self)
+    finally:
+        ### leave the FORT DDS in single-tone mode, also when the loop raised
+        self.core.break_realtime()
+        delay(1 * ms)
+        self.dds_FORT.set_cfr1(ram_enable=0)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.append_to_dataset('tf_ram_amplitude_of_point', a0)
+    self.append_to_dataset('tf_amplitude_loading_of_point', a_fb0)
+    self.append_to_dataset('tf_amplitude_science_of_point', a_fb1)
+    self.append_to_dataset('tf_amplitude_holding_of_point', a_fb2)
+    self.append_to_dataset('tf_APD_V_of_point', apd[0])
+    self.append_to_dataset('tf_APD_plus_V_of_point', apd[1])
+    self.append_to_dataset('tf_APD_minus_V_of_point', apd[2])
+    self.append_to_dataset('tf_APD_dark_V_of_point', apd[3])
+    self.append_to_dataset('tf_n_stale_rows_of_point', n_stale)
+    self.append_to_dataset('tf_first_stale_row_of_point', first_stale)
+
+
+###############################################################################
+# FORT trap frequency, v2 (2026-12-04): v1 plus a per-point no-atom check of the RAM exit restoration and timing
+###############################################################################
+
+### Reuses every TF_ constant and tf_ram_plan / tf_ram_table of v1 (above); new names only.
+TF2_CODE_VERSION = "20261204_trap_frequency_RAM_AM_v2"
+### strobe: TF2_N_STROBE Sampler reads inside one modulated RAM window, at TF2_N_BINS phase bins of the RAM table period,
+### the first TF2_STROBE_LEAD_MU after the entry; the read spacing Ts is a whole number of table periods chosen so
+### that every gap, the bin wrap included, is >= TF2_STROBE_MIN_SPACING_MU (sampler.sample blocks on its SPI read,
+### as in the 0.1 ms APD loops)
+TF2_N_STROBE = 128
+TF2_N_BINS = 16
+TF2_STROBE_LEAD_MU = 50000
+TF2_STROBE_MIN_SPACING_MU = 100000
+TF2_STROBE_TAIL_MU = 50000
+### APD samples at the science single tone before the check's RAM entry and after its exit
+TF2_N_APD_CHECK = 100
+TF2_POINT_DATASETS_HOST = (
+    "tf2_strobe_period_mu_of_point", "tf2_strobe_spacing_mu_of_point", "tf2_check_window_mu_of_point",
+)
+TF2_POINT_DATASETS_KERNEL = (
+    "tf2_APD_before_exit_V_of_point", "tf2_APD_after_exit_V_of_point", "tf2_APD_in_window_V_of_point",
+    "tf2_APD_bins_V_of_point",
+)
+
+
+def trap_frequency_RAM_AM_science_2_experiment(self):
+    """trap_frequency_RAM_AM_science_experiment plus the per-point no-atom RAM exit / strobe check
+    (_trap_frequency_RAM_AM_2_host). Host entry point. Do not add @kernel."""
+    _trap_frequency_RAM_AM_2_host(self, 1)
+
+
+def trap_frequency_RAM_AM_holding_2_experiment(self):
+    """trap_frequency_RAM_AM_holding_experiment plus the per-point no-atom RAM exit / strobe check
+    (_trap_frequency_RAM_AM_2_host). Host entry point. Do not add @kernel."""
+    _trap_frequency_RAM_AM_2_host(self, 2)
+
+
+def _trap_frequency_RAM_AM_2_host(self, level):
+    """Host part of trap_frequency_RAM_AM_{science,holding}_2_experiment: v1 (_trap_frequency_RAM_AM_host, unchanged
+    above) plus, per scan point, a no-atom check of the RAM path right after the RAM load (see the v2 kernel). Per point
+    it also records tf2_strobe_period_mu (one RAM table period = P modulation periods: bin b of tf2_APD_bins_V is the
+    modulation phase P b / 16), tf2_strobe_spacing_mu and tf2_check_window_mu.
+    v1 description (no new ExperimentVariables):
+        f_Rigol_modulation (Hz, per node; scan variable 1): target modulation frequency f_mod
+        dummy_variable (global): RF amplitude modulation fraction m (peak), 0 < m <= 0.3. The FORT DDS amplitude is
+            a0 (1 + m sin(2 pi f t)); m is NOT the optical modulation depth (the AOM chain is non-linear): every point
+            records the static APD at a0 and a0 (1 +- m) to map it
+        t_FORT_modulation (s, per node): requested window; the played window is a whole number of periods
+        t_FORT_drop (s, per node, optional): release after the window (energy filter), as atom_loading_2
+    Per scan point: feedback (set points written first), APD at a0 / a0 (1 + m) / a0 (1 - m) / dark, RAM load with the
+    FORT RF switched off (no atom is held: the loader starts fresh), then n_measurements rows. Row i is an unmodulated
+    control iff i % TF_CONTROL_PERIOD == TF_CONTROL_SLOT: the same RAM entry, window and exit playing the constant
+    words. Per row: load (confirm loop), first shot (science), cooling beams off, [holding: abrupt step to
+    amplitudes[2]], TF_DWELL_S, RAM window, exit straight to the science single tone (amplitudes[1]), [t_FORT_drop],
+    t_delay_between_shots, second shot, end_measurement.
+    RAM entry: set_profile_ram (profile 7, continuous recirculate) + set_cfr1(RAM on, ASF destination) + set(f_FORT,
+    ram_destination=RAM_DEST_ASF) (FTW / POW registers): one IO_UPDATE applies all three and starts the playback.
+    RAM exit: set_cfr1(RAM off) + set(f_FORT, amplitudes[1]): one IO_UPDATE. Nothing else is written to the FORT's
+    Urukul between the two (a board-mate IO_UPDATE would restart the playback). The RAM amplitude a0 is baked in after
+    the point's feedback; rows after a loader feedback re-run are counted as stale (tf_n_stale_rows_of_point)."""
+    f_target = float(self.f_Rigol_modulation)
+    m = float(self.dummy_variable)
+    t_mod = float(self.t_FORT_modulation)
+    if not (math.isfinite(f_target) and 5e3 <= f_target <= 1e6):
+        raise ValueError("f_Rigol_modulation is the modulation frequency in Hz: 5 kHz to 1 MHz.")
+    if not (math.isfinite(m) and 0.0 < m <= 0.3):
+        raise ValueError("dummy_variable is the RF amplitude modulation fraction m: 0 < m <= 0.3.")
+    if not (math.isfinite(t_mod) and 50e-6 <= t_mod <= 0.1):
+        raise ValueError("t_FORT_modulation is the modulation window in s: 50 us to 100 ms.")
+    if not self.enable_laser_feedback:
+        raise ValueError("enable_laser_feedback must be True (else the science and holding amplitudes are 0).")
+    if level == 2 and not self.set_point_FORT_APD_holding > 0.0:
+        raise ValueError("set_point_FORT_APD_holding must be > 0.")
+    if self.n_measurements % TF_CONTROL_PERIOD != 0:
+        raise ValueError("n_measurements must be a multiple of %d (one control per %d rows)."
+                         % (TF_CONTROL_PERIOD, TF_CONTROL_PERIOD))
+    if not str(getattr(self, "scan_variable1", None) or "f_Rigol_modulation").startswith("f_Rigol_modulation"):
+        raise ValueError("Scan f_Rigol_modulation (the modulation frequency) as scan variable 1.")
+
+    t_dds = 4.0 / float(self.dds_FORT.sysclk)
+    P, Nm, M, f_act = tf_ram_plan(f_target, t_dds)
+    table = tf_ram_table(P, Nm)
+    n_periods = max(1, int(round(t_mod * f_act)))
+    t_window = n_periods / f_act
+    window_mu = int(round(t_window * 1e9)) - TF_EXIT_LEAD_MU
+    if window_mu <= 0:
+        raise ValueError("Modulation window shorter than the RAM exit.")
+
+    ### v2: the check's strobe in RTIO mu (1 ns): T = one RAM table period (P modulation periods), the reads a whole number
+    ### of periods apart, the window a whole number of periods (its exit lands TF_EXIT_LEAD_MU after the delay, as a row's)
+    T_mu = int(round(Nm * M * t_dds * 1e9))
+    ### every gap between successive reads >= TF2_STROBE_MIN_SPACING_MU, including the bin wrap 15 -> 0 (Ts - 15 T / 16)
+    Ts_mu = -(-(TF2_STROBE_MIN_SPACING_MU + ((TF2_N_BINS - 1) * T_mu) // TF2_N_BINS) // T_mu) * T_mu
+    offsets = [TF2_STROBE_LEAD_MU + j * Ts_mu + ((j % TF2_N_BINS) * T_mu) // TF2_N_BINS for j in range(TF2_N_STROBE)]
+    W_mu = TF2_STROBE_LEAD_MU + TF2_N_STROBE * Ts_mu + TF2_STROBE_TAIL_MU + TF_EXIT_LEAD_MU
+    W_mu = -(-W_mu // T_mu) * T_mu
+
+    if not getattr(self, "_tf2_initialized", False):
+        for key in TF_POINT_DATASETS_HOST + TF_POINT_DATASETS_KERNEL + TF2_POINT_DATASETS_HOST + TF2_POINT_DATASETS_KERNEL:
+            self.set_dataset(key, [], broadcast=False, persist=False, archive=True)
+        for key, value in (
+            ("tf_code_version", TF2_CODE_VERSION),
+            ("tf2_check_rule", "per scan point, no atom held, after the RAM load: APD at the science single tone "
+             "(%d samples), [holding: step to amplitudes[2]], dwell, RAM entry on the modulated words as a row, %d Sampler "
+             "reads at %d phase bins of the RAM table period (bin b = modulation phase P b / %d), exit to amplitudes[1] "
+             "as a row, 1 ms, APD at the science single tone again (%d samples); nothing but Sampler events inside the "
+             "window" % (TF2_N_APD_CHECK, TF2_N_STROBE, TF2_N_BINS, TF2_N_BINS, TF2_N_APD_CHECK)),
+            ("tf_control_rule", "row i of a scan point is an unmodulated control iff i %% %d == %d"
+             % (TF_CONTROL_PERIOD, TF_CONTROL_SLOT)),
+            ("tf_waveform", "RAM words a0 (1 + m s_k): s_k = 0 for %d constant words at each end, sin(2 pi P (j + 1/2)"
+             " / Nm) for the Nm modulated words; continuous recirculate at step M; f = P / (Nm M t_DDS); the"
+             " control plays words 0..%d" % (TF_N_CONST_WORDS, TF_N_CONST_WORDS - 1)),
+            ("tf_t_DDS_s", t_dds),
+            ("tf_exit_lead_mu", TF_EXIT_LEAD_MU),
+            ("tf_dwell_s", TF_DWELL_S),
+        ):
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+        self._tf2_initialized = True
+
+    # Private, run-local inputs to the kernel; not experiment variables.
+    self._tf_level = int(level)
+    self._tf_m = m
+    self._tf_table = table
+    self._tf_n_words = len(table)
+    self._tf_step = int(M)
+    self._tf_mod_start = TF_N_CONST_WORDS
+    self._tf_mod_end = TF_N_CONST_WORDS + Nm - 1
+    self._tf_ctrl_end = TF_N_CONST_WORDS - 1
+    self._tf_window_mu = np.int64(window_mu)
+    self._tf_dwell = TF_DWELL_S
+    self._tf_ctrl_period = TF_CONTROL_PERIOD
+    self._tf_ctrl_slot = TF_CONTROL_SLOT
+    self._tf2_n_strobe = TF2_N_STROBE
+    self._tf2_strobe_off_mu = np.array(offsets, dtype=np.int64)
+    self._tf2_exit_at_mu = np.int64(W_mu - TF_EXIT_LEAD_MU)
+
+    _trap_frequency_RAM_AM_2_kernel(self)
+
+    # Per-point records, after the kernel returned (an underflow retry appends nothing twice).
+    for key, value in (
+        ("tf_level_of_point", int(level)), ("tf_f_mod_target_Hz_of_point", f_target), ("tf_f_mod_Hz_of_point", f_act),
+        ("tf_ram_periods_of_point", int(P)), ("tf_ram_mod_words_of_point", int(Nm)), ("tf_ram_step_of_point", int(M)),
+        ("tf_ram_words_of_point", len(table)), ("tf_m_RF_of_point", m), ("tf_t_mod_requested_s_of_point", t_mod),
+        ("tf_t_window_s_of_point", t_window), ("tf_n_periods_of_point", n_periods),
+        ("tf2_strobe_period_mu_of_point", T_mu), ("tf2_strobe_spacing_mu_of_point", Ts_mu),
+        ("tf2_check_window_mu_of_point", W_mu),
+    ):
+        self.append_to_dataset(key, value)
+
+
+@kernel
+def _trap_frequency_RAM_AM_2_kernel(self):
+    """Kernel of trap_frequency_RAM_AM_{science,holding}_2_experiment; inputs from _trap_frequency_RAM_AM_2_host.
+    The v1 kernel line for line, plus the no-atom RAM check block after the RAM load (### v2) and its four appends."""
+    self.core.reset()
+    delay(1 * ms)
+    self.require_D1_lock_to_advance = False  # override experiment variable
+
+    ### this scan point's set points, written before the feedback (the stabilizer copied the stored ones at prepare,
+    ### so an overridden set point would not reach the loop otherwise)
+    self.stabilizer_FORT.set_points[1] = self.set_point_FORT_APD_science
+    self.stabilizer_FORT.set_points[2] = self.set_point_FORT_APD_holding
+
+    self.n_feedback_per_iteration = 2
+    self.n_atom_loaded_per_iteration = 0
+
+    delay(0.1 * ms)  ### necessary to avoid underflow
+    ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+    self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+    delay(0.1 * ms)
+    run_feedback_and_record_FORT_MM_power(self)
+    delay(1 * ms)
+
+    level = self._tf_level
+    m = self._tf_m
+    a0 = self.stabilizer_FORT.amplitudes[level]
+    a_fb0 = self.stabilizer_FORT.amplitudes[0]
+    a_fb1 = self.stabilizer_FORT.amplitudes[1]
+    a_fb2 = self.stabilizer_FORT.amplitudes[2]
+    if a0 <= 0.0:
+        raise ValueError("The stabilized FORT amplitude at the modulation level is not positive.")
+    if a0 * (1.0 + m) > self.stabilizer_FORT.max_ampl:
+        raise ValueError("The RAM peak amplitude a0 (1 + m) exceeds the FORT max_ampl.")
+
+    ### static FORT APD at a0, a0 (1 + m), a0 (1 - m) and dark (RF off, MOT AOMs on), 200 samples each: the local
+    ### RF -> optical response that maps m to the optical modulation depth
+    APD_buf = np.array([0.0] * 8)
+    apd = [0.0, 0.0, 0.0, 0.0]
+    for j in range(4):
+        if j < 3:
+            amp = a0
+            if j == 1:
+                amp = a0 * (1.0 + m)
+            if j == 2:
+                amp = a0 * (1.0 - m)
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=amp)
+            self.dds_FORT.sw.on()
+        else:
+            self.dds_FORT.sw.off()
+        delay(1 * ms)
+        acc = 0.0
+        for i in range(200):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            acc += APD_buf[6]
+        apd[j] = acc / 200
+    self.core.break_realtime()
+    delay(1 * ms)
+
+    ### RAM load with the FORT RF switched off: profile 7 holds the RAM range from this IO_UPDATE until the single
+    ### tone below (read as a single tone it is ~0 amplitude). No atom is held at this point.
+    n = self._tf_n_words
+    ram_amp = [0.0] * n
+    for i in range(n):
+        ram_amp[i] = a0 * (1.0 + m * self._tf_table[i])
+    ram_words = [0] * n
+    self.dds_FORT.amplitude_to_ram(ram_amp, ram_words)
+    self.core.break_realtime()
+    delay(1 * ms)
+    self.dds_FORT.sw.off()
+    self.dds_FORT.set_cfr1(ram_enable=0)
+    self.dds_FORT.set_profile_ram(start=0, end=n - 1, step=self._tf_step, profile=7, mode=TF_RAM_MODE_CONT_RAMPUP)
+    self.dds_FORT.cpld.io_update.pulse_mu(8)
+    self.dds_FORT.write_ram(ram_words)
+    self.core.break_realtime()  ### write_ram leaves <= 67 us of slack
+    delay(1 * ms)
+    self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)  ### single tone (loading)
+    self.dds_FORT.sw.on()
+    ### v2: no-atom check of the RAM path, once per point (no atom is held: the trap was dark during the RAM load).
+    ### APD at the science single tone; [holding: the row's abrupt step]; the row's dwell and RAM entry on the modulated
+    ### words; inside the window only Sampler reads (stroboscopic, 16 phase bins of the RAM table period); the row's exit
+    ### to the science single tone; APD at the science single tone again. The finally block leaves the FORT DDS in single
+    ### tone at loading with RAM off, as before this block, also when the check raised.
+    bins = [0.0] * 16
+    v_before = 0.0
+    v_after = 0.0
+    v_window = 0.0
+    try:
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+        self.dds_FORT.sw.on()
+        delay(1 * ms)
+        for i in range(TF2_N_APD_CHECK):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            v_before += APD_buf[6]
+        v_before /= TF2_N_APD_CHECK
+
+        if level == 2:
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        delay(self._tf_dwell)
+        self.dds_FORT.set_profile_ram(start=self._tf_mod_start, end=self._tf_mod_end, step=self._tf_step,
+                                      profile=7, mode=TF_RAM_MODE_CONT_RAMPUP)
+        self.dds_FORT.set_cfr1(ram_enable=1, ram_destination=RAM_DEST_ASF)
+        self.dds_FORT.set(frequency=self.f_FORT, ram_destination=RAM_DEST_ASF)
+        t_entry = now_mu()
+        for j in range(self._tf2_n_strobe):
+            at_mu(t_entry + self._tf2_strobe_off_mu[j])
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            bins[j % 16] += APD_buf[6]
+            v_window += APD_buf[6]
+        at_mu(t_entry + self._tf2_exit_at_mu)
+        self.dds_FORT.set_cfr1(ram_enable=0)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+        delay(1 * ms)
+        for i in range(TF2_N_APD_CHECK):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            v_after += APD_buf[6]
+        v_after /= TF2_N_APD_CHECK
+        v_window /= self._tf2_n_strobe
+        for b in range(16):
+            bins[b] /= self._tf2_n_strobe // 16
+    finally:
+        self.core.break_realtime()
+        delay(1 * ms)
+        self.dds_FORT.set_cfr1(ram_enable=0)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)  ### single tone (loading)
+    delay(1 * ms)
+    self.AllSPCMs_RO2 = 0  ### the trap was dark: the loader must not recycle
+    delay(1 * ms)
+
+    n_stale = 0
+    first_stale = -1
+    self.measurement = 0  # advances in end_measurement
+    try:
+        while self.measurement < self.n_measurements:
+            delay(10 * ms)
+
+            if self.advance_if_atom_in_first_shot:
+                ### as atom_loading_2_experiment: keep a measurement only once the first shot saw an atom
+                atom_confirmed = False
+                confirm_tries = 0
+                while (not atom_confirmed
+                       and confirm_tries < self.max_loading_rounds):
+                    confirm_tries += 1
+
+                    load_until_atom_smooth_FORT_recycle(self)
+
+                    delay(1 * ms)
+                    first_shot(self)
+
+                    if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                            > self.single_atom_threshold):
+                        atom_confirmed = True
+                    else:
+                        self.AllSPCMs_RO2 = 0
+                        self.core.break_realtime()
+
+                self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+                self.core.break_realtime()
+
+            else:
+                load_until_atom_smooth_FORT_recycle(self)
+
+                delay(1 * ms)
+                first_shot(self)
+
+            ### first_shot doesn't turn off the fiber AOMs
+            self.dds_AOM_A1.sw.off()
+            self.dds_AOM_A2.sw.off()
+            self.dds_AOM_A3.sw.off()
+            self.dds_AOM_A4.sw.off()
+            delay(0.1 * ms)
+            if not self.PGC_and_RO_with_on_chip_beams:
+                self.dds_AOM_A5.sw.off()
+                self.dds_AOM_A6.sw.off()
+
+            is_control = (self.measurement % self._tf_ctrl_period) == self._tf_ctrl_slot
+            if self.stabilizer_FORT.amplitudes[level] != a0:
+                n_stale += 1
+                if first_stale < 0:
+                    first_stale = self.measurement
+
+            if level == 2:
+                ### holding entry: abrupt step, as holding_echo_DD_MWRFm11_experiment
+                self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+            delay(self._tf_dwell)
+
+            ### RAM entry: profile 7 = the modulated (or, for a control, the constant) word range, CFR1 RAM on with
+            ### the ASF destination, FTW / POW registers = f_FORT / 0; the set's IO_UPDATE applies all three and the
+            ### playback starts there
+            if is_control:
+                self.dds_FORT.set_profile_ram(start=0, end=self._tf_ctrl_end, step=self._tf_step, profile=7,
+                                              mode=TF_RAM_MODE_CONT_RAMPUP)
+            else:
+                self.dds_FORT.set_profile_ram(start=self._tf_mod_start, end=self._tf_mod_end, step=self._tf_step,
+                                              profile=7, mode=TF_RAM_MODE_CONT_RAMPUP)
+            self.dds_FORT.set_cfr1(ram_enable=1, ram_destination=RAM_DEST_ASF)
+            self.dds_FORT.set(frequency=self.f_FORT, ram_destination=RAM_DEST_ASF)
+            delay_mu(self._tf_window_mu)
+            ### RAM exit straight to the science single tone: CFR1 RAM off (buffered), then the profile 7 single tone;
+            ### one IO_UPDATE applies both (for holding this is also the abrupt holding exit)
+            self.dds_FORT.set_cfr1(ram_enable=0)
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+            if self.t_FORT_drop > 0:
+                self.dds_FORT.sw.off()
+                delay(self.t_FORT_drop)
+                self.dds_FORT.sw.on()
+
+            delay(self.t_delay_between_shots)
+            second_shot(self)
+
+            end_measurement(self)
+    finally:
+        ### leave the FORT DDS in single-tone mode, also when the loop raised
+        self.core.break_realtime()
+        delay(1 * ms)
+        self.dds_FORT.set_cfr1(ram_enable=0)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.append_to_dataset('tf_ram_amplitude_of_point', a0)
+    self.append_to_dataset('tf_amplitude_loading_of_point', a_fb0)
+    self.append_to_dataset('tf_amplitude_science_of_point', a_fb1)
+    self.append_to_dataset('tf_amplitude_holding_of_point', a_fb2)
+    self.append_to_dataset('tf_APD_V_of_point', apd[0])
+    self.append_to_dataset('tf_APD_plus_V_of_point', apd[1])
+    self.append_to_dataset('tf_APD_minus_V_of_point', apd[2])
+    self.append_to_dataset('tf_APD_dark_V_of_point', apd[3])
+    self.append_to_dataset('tf_n_stale_rows_of_point', n_stale)
+    self.append_to_dataset('tf_first_stale_row_of_point', first_stale)
+    self.append_to_dataset('tf2_APD_before_exit_V_of_point', v_before)
+    self.append_to_dataset('tf2_APD_after_exit_V_of_point', v_after)
+    self.append_to_dataset('tf2_APD_in_window_V_of_point', v_window)
+    self.append_to_dataset('tf2_APD_bins_V_of_point', bins)
