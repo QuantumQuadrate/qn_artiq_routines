@@ -16435,3 +16435,480 @@ def _pgc3_kernel(self):
                                                      self.stabilizer_AOM_A5.value_normalized,
                                                      self.stabilizer_AOM_A6.value_normalized])
     delay(5 * ms)
+
+
+# Append to subroutines/experiment_functions.py; do not replace existing functions.
+# Base: QuantumQuadrate/qn_artiq_routines, 20261020_GRIN_new_wiring,
+# a44933c0a75c02e5ce0a672e8d231f6fd80a9758 (2026-12-05).
+# Uses the imports and existing helpers already present in that module.
+from artiq.coredevice.exceptions import RTIOUnderflow
+
+
+@rpc
+def prepare_direct_mapping_metadata(self) -> TNone:
+    """Dataset bookkeeping only; no hardware, calibration, or hidden overrides."""
+    columns = [
+        "detector_0_to_3", "dma_start_s", "click_minus_t1_s",
+        "click_reference_minus_t1_s", "detector_delay_s",
+        "nominal_RF_phase_turns", "signed_phase_correction_Hz", "correction_turns",
+        "programmed_RF_phase_turns_or_minus1",
+        "FORT_on_minus_t1_s", "MW11_on_minus_t1_s", "MW11_off_minus_t1_s",
+        "RF_set_call_minus_t1_s", "analysis_on_minus_t1_s_or_minus1",
+        "analysis_off_minus_t1_s_or_minus1", "analysis_pulse_s", "MW11_pulse_s",
+        "MW11_DDS_Hz", "MW_m11_DDS_Hz", "RF_DDS_Hz",
+        "t1_minus_dma_start_s", "gate_end_minus_t1_s", "gate_duration_s",
+        "requested_FORT_on_to_mapping_s", "actual_FORT_on_to_mapping_s"]
+    n_before = len(self.get_dataset("angle_780_HWP", archive=False))
+    if n_before == 0:
+        self.set_dataset("direct_mapping_rows", [], broadcast=True,
+                         persist=False, archive=True)
+    else:
+        rows = self.get_dataset("direct_mapping_rows", default=None, archive=False)
+        if rows is None or len(rows) != n_before:
+            raise ValueError("direct_mapping_rows is not aligned with herald rows")
+        previous_columns = self.get_dataset("direct_mapping_columns", default=None, archive=False)
+        if previous_columns != columns:
+            raise ValueError("Direct-mapping schema changed; start a new run")
+    self.set_dataset("direct_mapping_columns", columns, persist=False, archive=True)
+    self.set_dataset("direct_mapping_version", "20261206_v2_preheld", persist=False, archive=True)
+
+
+@kernel
+def record_excitation_direct_mapping(self, fort_on_to_mapping_mu):
+    """Original optical/gate timing, plus MW11 at FORT ON + scanned delay.
+
+    t1 is the original FORT-off reference, 5 us after DMA start. It is NOT a
+    measured emission time. GRIN's electrical trigger is t1+t_excitation_offset_mu.
+    The caller has already set HOLDING power after OP and before this DMA.
+    The scanned delay runs from the FORT switch ON event to the MW switch ON
+    event, NOT from a click or a DDS.set call. No hidden 2 us is added.
+    These are electrical event times; optical/RF propagation must be calibrated.
+    """
+    collection_mu = self.core.seconds_to_mu(self.t_photon_collection_time)
+    excitation_pulse_mu = self.core.seconds_to_mu(self.t_excitation_pulse)
+    if fort_on_to_mapping_mu < 0:
+        raise ValueError("FORT-on-to-mapping delay cannot be negative")
+    # Do not overlap the electrical excitation drive with MW11.
+    if (50 + collection_mu + fort_on_to_mapping_mu
+            < int(self.t_excitation_offset_mu) + excitation_pulse_mu):
+        raise ValueError("Mapping precedes the end of the excitation drive")
+    with self.core_dma.record("excitation_direct_mapping"):
+        self.ttl_exc0_switch.off()
+        delay(5 * us)
+        t1 = now_mu()
+        fort_on = t1 + 50 + collection_mu
+        with parallel:
+            with sequential:
+                self.dds_FORT.sw.off()
+                delay_mu(50 + collection_mu)
+                self.dds_FORT.sw.on()
+            with sequential:
+                delay_mu(int(self.t_excitation_offset_mu))
+                self.ttl_GRIN2_switch.off()
+                delay_mu(excitation_pulse_mu)
+                self.ttl_GRIN2_switch.on()
+                delay_mu(1000)
+                self.ttl_exc0_switch.on()
+            with sequential:
+                delay_mu(int(self.gate_start_offset_mu))
+                with parallel:
+                    self.ttl_SPCM0.gate_rising(self.t_photon_collection_time)
+                    self.ttl_SPCM1.gate_rising(self.t_photon_collection_time)
+                    self.ttl_SPCM0_OtherNode.gate_rising(self.t_photon_collection_time)
+                    self.ttl_SPCM1_OtherNode.gate_rising(self.t_photon_collection_time)
+            with sequential:
+                # Scheduling in parallel allows a short delay without silently
+                # stretching it until the photon detector gate has closed.
+                delay_mu(50 + collection_mu + fort_on_to_mapping_mu)
+                mapping_on = now_mu()
+                self.ttl_microwave_switch.off()
+                delay(self.t_microwave_11_pulse)
+                self.ttl_microwave_switch.on()
+                mapping_off = now_mu()
+                if self.t_MW_RF_pulse > 0.0:
+                    delay_mu(500)
+                    # Fix the continuous MW phase history BEFORE input reads.
+                    self.dds_microwaves.set(frequency=self.f_microwaves_m11_dds,
+                                           amplitude=dB_to_V(self.p_microwaves))
+        trace_end = now_mu()
+        gate_end = t1 + int(self.gate_start_offset_mu) + collection_mu
+    return t1, gate_end, fort_on, mapping_on, mapping_off, trace_end
+
+
+@kernel
+def atom_photon_parity_direct_mapping_experiment(self):
+    """parity11 structure, one attempt per cycle, excitation-fixed MW11 mapping.
+
+    Set n_excitation_attempts=1 explicitly. t_start_MW_mapping_mu is NOT used.
+    Scan t_FORT_on_to_MW_mapping (SECONDS): FORT switch ON -> MW11 switch ON.
+    FORT holding power is set AFTER OP, BEFORE excitation, on every attempt.
+    t_MW_RF_pulse is used literally: 0 for Z; calibrated pi/2 for transverse parity.
+    dummy_variable is the nominal RF phase in turns (0, .25, .5, .75).
+    Existing photon-channel selection, loading, readout and result lists remain.
+    """
+    # The one new per-node variable is a delay in seconds (GUI unit: us).
+    if not 0.0 <= self.t_FORT_on_to_MW_mapping <= 1.0:
+        raise ValueError("t_FORT_on_to_MW_mapping must be in seconds, between 0 and 1")
+    fort_on_to_mapping_mu = self.core.seconds_to_mu(self.t_FORT_on_to_MW_mapping)
+    feedforward_wait_mu = self.core.seconds_to_mu(200 * us)
+    deadline_margin_mu = self.core.seconds_to_mu(20 * us)
+    # TTL input timestamps lag the programmed gate by the input latency: Node2 clicks arrive
+    # 886-976 ns after t1 for a gate ending at t1 + 890 ns (12-02 parity data). The stale check
+    # below therefore accepts timestamps up to this allowance past the programmed gate end.
+    input_latency_allowance_mu = self.core.seconds_to_mu(200 * ns)
+    nominal_phase_turns = self.dummy_variable
+    # d(optimal programmed RF phase in turns)/d(click time in seconds).
+    # Fit this slope from timestamp-binned fringes; do not guess its sign.
+    # Node-specific GUI override direct_mapping_phase_correction_hz_NodeX (default 0.0): 0.0 = OFF,
+    # a signed coefficient in Hz = ON (d programmed RF phase in turns / d click time in s).
+    phase_correction_hz = self.direct_mapping_phase_correction_hz
+    click_reference_s = (self.core.mu_to_seconds(int(self.gate_start_offset_mu))
+                         + 0.5 * self.t_photon_collection_time)
+    detector_delay_s = [0.0, 0.0, 0.0, 0.0]  # independently calibrated relative delays
+
+    if self.n_excitation_attempts != 1:
+        raise ValueError("Direct mapping requires n_excitation_attempts = 1")
+    if not 0.0 <= nominal_phase_turns < 1.0:
+        raise ValueError("dummy_variable is RF phase in turns, not degrees")
+    if not (self.t_microwave_11_pulse > 0.0 and self.t_MW_RF_pulse >= 0.0):
+        raise ValueError("Require positive MW11 pulse and nonnegative analysis pulse")
+    if not self.t_pumping > 0.0:
+        raise ValueError("Fresh optical pumping is required after every attempt")
+    if feedforward_wait_mu <= deadline_margin_mu:
+        raise ValueError("Feedforward wait must exceed the deadline margin")
+    if self.core.seconds_to_mu(8 * ns) != 8:
+        raise ValueError("This version assumes the repository's 1-ns core clock")
+    prepare_direct_mapping_metadata(self)
+
+    self.core.reset()
+    delay(1 * ms)
+
+    move_to_target_deg(self, name="780_HWP", target_deg=self.target_780_HWP)
+    move_to_target_deg(self, name="780_QWP", target_deg=self.target_780_QWP)
+    delay(10 * ms)
+    self.core.reset()
+
+    if self.enable_laser_feedback:
+        delay(0.1 * ms)
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+        run_feedback_and_record_FORT_MM_power(self)
+        self.dds_microwaves.sw.on()
+
+    # Feedback has now had a chance to populate the holding amplitude.
+    if not 0.0 < self.stabilizer_FORT.amplitudes[2] <= 1.0:
+        raise ValueError("Direct mapping requires a calibrated nonzero holding amplitude")
+
+    self.core.reset()
+    self.dds_microwaves.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_microwaves.set(frequency=self.f_microwaves_11_dds, amplitude=dB_to_V(self.p_microwaves))
+    delay(1 * ms)
+    self.dds_microwaves.sw.on()  ### turns on the DDS not the switch
+    self.ttl_microwave_switch.on()  ### close the switch
+
+    self.dds_MW_RF.set_phase_mode(PHASE_MODE_ABSOLUTE)
+    self.dds_MW_RF.set(frequency=self.f_MW_RF_dds, amplitude=dB_to_V(self.p_MW_RF_dds))
+    self.dds_MW_RF.sw.off()
+    delay(1 * ms)
+
+    record_chopped_blow_away(self)
+    record_CW_optical_pumping(self)
+    # ARTIQ kernels cannot subscript a tuple, so the DMA offsets are unpacked by name.
+    (offset_t1, offset_gate_end, offset_FORT_on, offset_mapping_on, offset_mapping_off,
+     offset_trace_end) = record_excitation_direct_mapping(self, fort_on_to_mapping_mu)
+
+    ba_dma_handle = self.core_dma.get_handle("chopped_blow_away")
+    CW_OP_handle = self.core_dma.get_handle("CW_optical_pumping")
+    excitation_dma_handle = self.core_dma.get_handle("excitation_direct_mapping")
+    delay(10 * ms)
+
+    self.measurement = 0  # advances in end_measurement
+
+    AllSPCMs_parity_RO = [-1] * self.n_measurements
+    SPCM0_SinglePhoton = [-1.0] * self.n_measurements
+    SPCM1_SinglePhoton = [-1.0] * self.n_measurements
+    SPCM0_OtherNode_SinglePhoton = [-1.0] * self.n_measurements
+    SPCM1_OtherNode_SinglePhoton = [-1.0] * self.n_measurements
+    angle_780_HWP = [-1.0] * self.n_measurements  ## in node2, this needs to be -1.0
+    angle_780_QWP = [-1.0] * self.n_measurements
+    click_relative_s = [-1.0] * self.n_measurements
+    dma_start_s = [-1.0] * self.n_measurements
+    rf_phase_word_turns = [-1.0] * self.n_measurements
+    analysis_on_relative_s = [-1.0] * self.n_measurements
+    analysis_off_relative_s = [-1.0] * self.n_measurements
+
+    self.core.break_realtime()
+
+    while self.measurement < self.n_measurements:
+
+        self.core.break_realtime()
+        self.ttl_exc0_switch.on()  # turns off the excitation
+        delay(1 * ms)
+
+        if self.advance_if_atom_in_first_shot:
+            atom_confirmed = False
+            confirm_tries = 0
+            while (not atom_confirmed
+                   and confirm_tries < self.max_loading_rounds):
+                confirm_tries += 1
+
+                load_MOT_and_FORT_until_atom_recycle(self)
+
+                delay(1 * ms)
+                self.ttl_microwave_switch.on()  ### close the switch
+                delay(20*us)
+                self.dds_microwaves.sw.on()  ### turns on the DDS not the switch
+
+                first_shot(self)
+
+                if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                        > self.single_atom_threshold):
+                    atom_confirmed = True
+                else:
+                    self.AllSPCMs_RO2 = 0
+                    self.core.break_realtime()
+
+            self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+            self.core.break_realtime()
+
+        else:
+            load_MOT_and_FORT_until_atom_recycle(self)
+
+            delay(1 * ms)
+            self.ttl_microwave_switch.on()  ### close the switch
+            delay(20*us)
+            self.dds_microwaves.sw.on()  ### turns on the DDS not the switch
+
+            first_shot(self)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        delay(10 * us)
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        if not self.PGC_and_RO_with_on_chip_beams:
+            self.dds_AOM_A5.sw.off()
+            self.dds_AOM_A6.sw.off()
+        delay(10 * us)
+
+        self.ttl_GRIN2_switch.on()  # turns off excitation ## make this global?
+
+        self.dds_GRIN1.set(frequency=self.f_GRIN1_D1_pumping, amplitude=dB_to_V(self.p_GRIN1_D1_pumping))
+        delay(5 * us)
+        self.dds_GRIN2.set(frequency=self.f_GRIN2_excitation, amplitude=dB_to_V(self.p_GRIN2_excitation))
+        delay(5 * us)
+        self.dds_GRIN1.sw.on()  # GRIN1 RF ON, external sw not activated yet  # GRIN2 DDS ON
+        delay(5 * us)
+        self.dds_GRIN2.sw.on()  # GRIN2 RF ON, external sw not activated yet  # GRIN2 DDS ON
+        delay(5 * us)
+
+        excitation_cycle = 0  ### just for initialization.
+
+        if self.AllSPCMs_RO1 / self.t_SPCM_first_shot > self.single_atom_threshold:
+            delay(1 * ms)
+
+            if self.t_pumping > 0.0:
+                self.core_dma.playback_handle(CW_OP_handle)
+
+            # OP finishes at science power. Set HOLDING before excitation,
+            # while there is no atom-photon superposition yet. Existing MW
+            # preparation + 5 us excitation-DMA lead provide pre-excitation time.
+            # self.dds_FORT.set(frequency=self.f_FORT,
+            #                  amplitude=self.stabilizer_FORT.amplitudes[2])
+
+            # Exactly one attempt; a miss returns through second_shot/reset/OP.
+            for excitation_attempt in range(1):
+
+                self.dds_microwaves.set(frequency=self.f_microwaves_11_dds, amplitude=dB_to_V(self.p_microwaves))
+                delay(5 * us)
+                self.dds_FORT.set(frequency=self.f_FORT,
+                                  amplitude=self.stabilizer_FORT.amplitudes[2])
+
+                # DDS set() uses an 8-mu alignment on this core. Align the
+                # DMA origin so its recorded DDS timing is reproduced exactly.
+                at_mu((now_mu() + 7) & ~7)
+                dma_start_mu = now_mu()
+                self.core_dma.playback_handle(excitation_dma_handle)
+
+                t1 = dma_start_mu + offset_t1
+                t_end_SPCM = dma_start_mu + offset_gate_end
+                rf_set_mu = dma_start_mu + offset_trace_end + feedforward_wait_mu
+
+                SPCM0_click_time = self.ttl_SPCM0.timestamp_mu(t_end_SPCM)
+                SPCM1_click_time = self.ttl_SPCM1.timestamp_mu(t_end_SPCM)
+                SPCM0_OtherNode_click_time = self.ttl_SPCM0_OtherNode.timestamp_mu(t_end_SPCM)
+                SPCM1_OtherNode_click_time = self.ttl_SPCM1_OtherNode.timestamp_mu(t_end_SPCM)
+
+                detector = -1
+                mapping_click_time = 0
+
+                if SPCM0_click_time > 0 and SPCM1_click_time < 0 and SPCM0_OtherNode_click_time < 0 and SPCM1_OtherNode_click_time < 0:
+                    detector, mapping_click_time = 0, SPCM0_click_time
+                elif SPCM0_click_time < 0 and SPCM1_click_time > 0 and SPCM0_OtherNode_click_time < 0 and SPCM1_OtherNode_click_time < 0:
+                    detector, mapping_click_time = 1, SPCM1_click_time
+                elif SPCM0_click_time < 0 and SPCM1_click_time < 0 and SPCM0_OtherNode_click_time > 0 and SPCM1_OtherNode_click_time < 0:
+                    detector, mapping_click_time = 2, SPCM0_OtherNode_click_time
+                elif SPCM0_click_time < 0 and SPCM1_click_time < 0 and SPCM0_OtherNode_click_time < 0 and SPCM1_OtherNode_click_time > 0:
+                    detector, mapping_click_time = 3, SPCM1_OtherNode_click_time
+
+                if detector < 0:
+                    if SPCM0_click_time > 0: self.ttl_SPCM0.count(t_end_SPCM)
+                    if SPCM1_click_time > 0: self.ttl_SPCM1.count(t_end_SPCM)
+                    if SPCM0_OtherNode_click_time > 0: self.ttl_SPCM0_OtherNode.count(t_end_SPCM)
+                    if SPCM1_OtherNode_click_time > 0: self.ttl_SPCM1_OtherNode.count(t_end_SPCM)
+
+                # Reject stale/out-of-gate timestamps rather than applying a
+                # phase correction to a photon from a different attempt.
+                if detector >= 0:
+                    if (mapping_click_time < t1 + int(self.gate_start_offset_mu)
+                            or mapping_click_time > t_end_SPCM + input_latency_allowance_mu):
+                        if SPCM0_click_time > 0: self.ttl_SPCM0.count(t_end_SPCM)
+                        if SPCM1_click_time > 0: self.ttl_SPCM1.count(t_end_SPCM)
+                        if SPCM0_OtherNode_click_time > 0: self.ttl_SPCM0_OtherNode.count(t_end_SPCM)
+                        if SPCM1_OtherNode_click_time > 0: self.ttl_SPCM1_OtherNode.count(t_end_SPCM)
+                        detector = -1
+
+                if detector >= 0:
+                    dt_s = (self.core.mu_to_seconds(mapping_click_time - t1)
+                            - click_reference_s - detector_delay_s[detector])
+                    correction_turns = phase_correction_hz * dt_s
+                    raw_phase = nominal_phase_turns + correction_turns
+                    rf_phase_turns = raw_phase - int(raw_phase)
+                    if rf_phase_turns < 0.0:
+                        rf_phase_turns += 1.0
+
+                    # No RPC/break_realtime between the DMA and analysis.
+                    # A late decision fails explicitly; it never moves the pulse.
+                    if self.core.get_rtio_counter_mu() + deadline_margin_mu >= rf_set_mu:
+                        self.core.break_realtime()
+                        self.dds_FORT.set(frequency=self.f_FORT,
+                                         amplitude=self.stabilizer_FORT.amplitudes[1])
+                        raise RTIOUnderflow("Direct mapping: fixed analysis deadline missed")
+                    at_mu(rf_set_mu)
+                    phase_word = -1.0
+                    analysis_on_s = -1.0
+                    analysis_off_s = -1.0
+                    if self.t_MW_RF_pulse > 0.0:
+                        phase_word = self.dds_MW_RF.set(
+                            frequency=self.f_MW_RF_dds,
+                            amplitude=dB_to_V(self.p_MW_RF_dds),
+                            phase=rf_phase_turns,
+                            phase_mode=PHASE_MODE_ABSOLUTE)
+                        delay(2 * us)
+                        analysis_on_s = self.core.mu_to_seconds(now_mu() - t1)
+                        with parallel:
+                            self.ttl_microwave_switch.off()
+                            self.dds_MW_RF.sw.on()
+                        delay(self.t_MW_RF_pulse)
+                        with parallel:
+                            self.ttl_microwave_switch.on()
+                            self.dds_MW_RF.sw.off()
+                        analysis_off_s = self.core.mu_to_seconds(now_mu() - t1)
+                    delay(2 * us)
+                    self.dds_FORT.set(frequency=self.f_FORT,
+                                     amplitude=self.stabilizer_FORT.amplitudes[1])
+
+                    self.core.break_realtime()
+
+                    delay(5 * us)
+                    self.core_dma.playback_handle(ba_dma_handle)
+
+                    delay(5 * us)
+                    atom_parity_shot(self)
+
+                    if SPCM0_click_time > 0: self.ttl_SPCM0.count(t_end_SPCM)
+                    if SPCM1_click_time > 0: self.ttl_SPCM1.count(t_end_SPCM)
+                    if SPCM0_OtherNode_click_time > 0: self.ttl_SPCM0_OtherNode.count(t_end_SPCM)
+                    if SPCM1_OtherNode_click_time > 0: self.ttl_SPCM1_OtherNode.count(t_end_SPCM)
+
+                    self.core.break_realtime()
+                    delay(1 * ms)
+                    AllSPCMs_parity_RO[self.measurement] = self.AllSPCMs_parity_RO
+                    SPCM0_SinglePhoton[self.measurement] = 1.0 if detector == 0 else 0.0
+                    SPCM1_SinglePhoton[self.measurement] = 1.0 if detector == 1 else 0.0
+                    SPCM0_OtherNode_SinglePhoton[self.measurement] = 1.0 if detector == 2 else 0.0
+                    SPCM1_OtherNode_SinglePhoton[self.measurement] = 1.0 if detector == 3 else 0.0
+                    angle_780_HWP[self.measurement] = self.target_780_HWP
+                    angle_780_QWP[self.measurement] = self.target_780_QWP
+                    click_relative_s[self.measurement] = self.core.mu_to_seconds(mapping_click_time - t1)
+                    dma_start_s[self.measurement] = self.core.mu_to_seconds(dma_start_mu)
+                    rf_phase_word_turns[self.measurement] = phase_word
+                    analysis_on_relative_s[self.measurement] = analysis_on_s
+                    analysis_off_relative_s[self.measurement] = analysis_off_s
+
+                    delay(1 * ms)
+
+                    self.measurement += 1
+                    break
+
+                # No accepted photon: mapping still happened. Restore the FORT
+                # and finish this cycle; do not excite again before fresh OP.
+                self.core.break_realtime()
+                self.dds_FORT.set(frequency=self.f_FORT,
+                                 amplitude=self.stabilizer_FORT.amplitudes[1])
+
+            delay(20 * us)
+            excitation_cycle += 1
+
+        delay(5*us)
+        self.dds_AOM_A5.set(frequency=self.AOM_A5_freq, amplitude=self.stabilizer_AOM_A5.amplitude)
+        self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self.stabilizer_AOM_A6.amplitude)
+
+        delay(1 * ms)
+        second_shot(self)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        delay(1 * ms)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+        self.dds_AOM_A6.sw.off()
+
+        self.measurement -= 1
+        end_measurement(self)
+
+        delay(5 * ms)
+
+        self.append_to_dataset('n_excitation_cycles', excitation_cycle)
+        delay(1 * ms)
+
+    self.core.break_realtime()
+    for i in range(self.n_measurements):
+        self.append_to_dataset('AllSPCMs_parity_RO', AllSPCMs_parity_RO[i])
+        self.append_to_dataset('SPCM0_SinglePhoton', SPCM0_SinglePhoton[i])
+        self.append_to_dataset('SPCM1_SinglePhoton', SPCM1_SinglePhoton[i])
+        self.append_to_dataset('SPCM0_OtherNode_SinglePhoton', SPCM0_OtherNode_SinglePhoton[i])
+        self.append_to_dataset('SPCM1_OtherNode_SinglePhoton', SPCM1_OtherNode_SinglePhoton[i])
+        self.append_to_dataset('angle_780_HWP', angle_780_HWP[i])
+        self.append_to_dataset('angle_780_QWP', angle_780_QWP[i])
+        detector_i = 0
+        if SPCM1_SinglePhoton[i] > 0.0: detector_i = 1
+        if SPCM0_OtherNode_SinglePhoton[i] > 0.0: detector_i = 2
+        if SPCM1_OtherNode_SinglePhoton[i] > 0.0: detector_i = 3
+        dt_s = click_relative_s[i] - click_reference_s - detector_delay_s[detector_i]
+        self.append_to_dataset('direct_mapping_rows', [
+            float(detector_i), dma_start_s[i], click_relative_s[i],
+            click_reference_s, detector_delay_s[detector_i],
+            nominal_phase_turns, phase_correction_hz, phase_correction_hz * dt_s,
+            rf_phase_word_turns[i],
+            self.core.mu_to_seconds(offset_FORT_on - offset_t1),
+            self.core.mu_to_seconds(offset_mapping_on - offset_t1),
+            self.core.mu_to_seconds(offset_mapping_off - offset_t1),
+            self.core.mu_to_seconds(offset_trace_end + feedforward_wait_mu - offset_t1),
+            analysis_on_relative_s[i], analysis_off_relative_s[i],
+            self.t_MW_RF_pulse, self.t_microwave_11_pulse,
+            self.f_microwaves_11_dds, self.f_microwaves_m11_dds, self.f_MW_RF_dds,
+            self.core.mu_to_seconds(offset_t1),
+            self.core.mu_to_seconds(offset_gate_end - offset_t1),
+            self.t_photon_collection_time,
+            self.t_FORT_on_to_MW_mapping,
+            self.core.mu_to_seconds(offset_mapping_on - offset_FORT_on)])
+    delay(5 * ms)

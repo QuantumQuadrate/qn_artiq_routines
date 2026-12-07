@@ -149,6 +149,10 @@ NODE1_VARIABLES = (
     Variable('t_excitation_pulse_Node1', 3.0000000000000004e-08, NumberValue, {'type': 'float', 'unit': 'ns'}, 'Timing'),
     Variable('t_excitation_offset_mu_Node1', -330, NumberValue, {'type': 'int', 'ndecimals': 0, 'scale': 1, 'step': 1}, 'Timing'),
     Variable('t_start_MW_mapping_mu_Node1', 10000, NumberValue, {'type': 'int', 'ndecimals': 0, 'scale': 1, 'step': 1}, 'Timing'),
+    # Direct mapping only: FORT ON switch -> MW11 ON switch, in seconds.
+    Variable('t_FORT_on_to_MW_mapping_Node1', 2e-6, NumberValue, {'type': 'float', 'unit': 'us', 'min': 0.0, 'max': 1.0}, 'Timing'),
+    # Direct mapping only: timestamp RF-phase correction k in Hz (turns per second of click time); 0.0 = OFF.
+    Variable('direct_mapping_phase_correction_hz_Node1', 0.0, NumberValue, {'type': 'float', 'unit': 'MHz', 'ndecimals': 4}, 'Timing'),
     Variable('do_PGC_after_loading_Node1', True, BooleanValue, {}, 'Booleans'),
     Variable('pumping_light_off_Node1', False, BooleanValue, {}, 'Booleans'),
     Variable('blowaway_light_off_Node1', False, BooleanValue, {}, 'Booleans'),
