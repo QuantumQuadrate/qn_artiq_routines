@@ -13701,3 +13701,2737 @@ def _pgcb_science_kernel(self):
     self.append_to_dataset('pgcb_A3_amplitude_of_point', self.stabilizer_AOM_A3.amplitude)  ### PGCB (record only)
     self.append_to_dataset('pgcb_A4_amplitude_of_point', self.stabilizer_AOM_A4.amplitude)  ### PGCB (record only)
     delay(5 * ms)
+
+
+###############################################################################
+### PGC2: Node2 2 x 2 diagnostic, 2026-12-05. Is a PGC-stage temperature difference erased by the first readout?
+### Balance {original, test A2/A4 x = +0.30} x endpoint {(a) right after the 1 ms post-loading PGC, (b) right after the
+### unchanged first readout}; conditional control (c) = (b) with the readout light off. Full release-recapture curves with
+### zero-release controls and background cells in seeded random order per point; every trial kept (no confirm loop).
+### Protocol: Documents/reports/20261205_node2_pgc_ro1_2x2/PROTOCOL.md. Self-contained apart from the shared routines it
+### calls (first_shot, second_shot, end_measurement, the feedback) and the deployed PGCB/BT constants and helpers.
+###############################################################################
+PGC2_CODE_VERSION = "20261205_pgc2_ro1_2x2_v1"
+PGC2_CALIBRATION_PATH = "C:/Users/QC/Documents/reports/20261205_node2_pgc_ro1_2x2/calibration/C0_latest.json"
+PGC2_TEST_PAIR = ("A2", "A4")
+PGC2_TEST_X = 0.30
+PGC2_DESIGNS = {"ab": ((0, 0), (1, 0), (0, 1), (1, 1)),   # (balance 0 original / 1 test, endpoint 0 (a) / 1 (b) / 2 (c))
+                "abc": ((0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2))}
+PGC2_RELEASE_US = (3.0, 4.0, 6.0, 8.5, 11.0, 14.0, 18.0, 23.0, 32.5, 50.0)
+PGC2_N_CONTROLS = 3            # zero-release controls per condition per block (windows taken from the release grid)
+PGC2_N_BACKGROUND = 1          # background cells per condition per block
+PGC2_BACKGROUND_US = 1000.0    # FORT off 1.0 ms: model recapture < 1e-4
+PGC2_ROWS_PER_CONDITION = len(PGC2_RELEASE_US) + PGC2_N_CONTROLS + PGC2_N_BACKGROUND
+PGC2_BLOCK_ROWS = {d: len(a) * PGC2_ROWS_PER_CONDITION for d, a in PGC2_DESIGNS.items()}   # ab 56, abc 84 rows = one point
+PGC2_SEED_BASE = 20261205
+PGC2_MAX_BLOCK_INDEX = 100000
+PGC2_ROW_DATASETS = ("pgc2_arm_of_row", "pgc2_ctrl_of_row", "pgc2_pgc_off_mu_of_row", "pgc2_ro1_end_mu_of_row")
+PGC2_POINT_DATASETS_KERNEL = ("pgc2_A1_amplitude_of_point", "pgc2_A2_amplitude_of_point", "pgc2_A3_amplitude_of_point",
+                              "pgc2_A4_amplitude_of_point")
+PGC2_POINT_DATASETS_HOST = ("pgc2_block_of_point", "pgc2_seed_of_point")
+PGC2_FORBIDDEN_OVERRIDE_PREFIXES = PGCB_FORBIDDEN_OVERRIDE_PREFIXES + (
+    "t_recooling", "use_chopped", "monitor_magnetometer", "t_PGC", "do_PGC", "f_cooling", "p_cooling", "t_SPCM",
+    "single_atom_threshold", "t_MOT_dissipation", "AZ", "AX", "AY")
+
+
+def science_PGC_RO1_2x2_experiment(self):
+    """
+    Host entry point (no @kernel): Node2 2 x 2, balance {original, test} x endpoint {(a) post-PGC, (b) post-first-readout}.
+    Scan dummy_variable over the block indices (0, 1, 2, ...): each point is one 56-row block in a seeded random order
+    (n_measurements 56).
+    """
+    _pgc2_host(self, "ab")
+
+
+def science_PGC_RO1_2x2_control_experiment(self):
+    """
+    Host entry point (no @kernel): the conditional control (run only on the protocol's trigger), balance {original, test} x
+    endpoint {(a) post-PGC, (b) post-first-readout, (c) the same with the readout light off}, 84-row blocks. Scan
+    dummy_variable as for the 2 x 2.
+    """
+    _pgc2_host(self, "abc")
+
+
+def _pgc2_schedule(block, design):
+    """The point's rows (56 for design ab, 84 for abc): per condition 10 release rows (one per grid time), 3 zero-release
+    controls (windows from the grid) and 1 background cell, in a random order seeded by the block index.
+    Returns (arm, ctrl, window_us, seed)."""
+    seed = PGC2_SEED_BASE + int(block)
+    rng = np.random.RandomState(seed)
+    rows = []
+    for arm in range(len(PGC2_DESIGNS[design])):
+        for t in PGC2_RELEASE_US:
+            rows.append((arm, 0, t))
+        for j in range(PGC2_N_CONTROLS):
+            rows.append((arm, 1, PGC2_RELEASE_US[(int(block) + arm + 3 * j) % len(PGC2_RELEASE_US)]))
+        for j in range(PGC2_N_BACKGROUND):
+            rows.append((arm, 2, PGC2_BACKGROUND_US))
+    order = rng.permutation(len(rows))
+    rows = [rows[k] for k in order]
+    return [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows], seed
+
+
+def _pgc2_host(self, design):
+    """Host part (no new ExperimentVariables): Node2 only; checks and refusals; the balances' factors from this study's
+    calibration file; run-local datasets at the first point; the point's schedule; the kernel; per-point host records."""
+    import hashlib
+    import json as _json
+    if getattr(self, "which_node", None) != "bob":
+        raise ValueError("The PGC2 runs are Node2 only (which_node 'bob').")
+    if design not in PGC2_DESIGNS:
+        raise ValueError("unknown PGC2 design " + str(design))
+    if not str(getattr(self, "scan_variable1", None) or "dummy_variable").startswith("dummy_variable"):
+        raise ValueError("Scan dummy_variable (the block index) as scan variable 1.")
+    if getattr(self, "scan_variable2", None) is not None:
+        raise ValueError("No second scan variable in the PGC2 runs.")
+    if self.n_measurements != PGC2_BLOCK_ROWS[design]:
+        raise ValueError("n_measurements must be %d for design %s (one block per point)." % (PGC2_BLOCK_ROWS[design], design))
+    if not self.enable_laser_feedback:
+        raise ValueError("enable_laser_feedback must be True (the factors multiply the feedback amplitudes).")
+    if not (self.do_PGC_after_loading and self.PGC_and_RO_with_on_chip_beams):
+        raise ValueError("do_PGC_after_loading and PGC_and_RO_with_on_chip_beams must both be True.")
+    if self.use_chopped_readout:
+        raise ValueError("use_chopped_readout must be False (the first shot and its dark copy use the gated readout).")
+    if self.t_recooling_after_first_shot > 0:
+        raise ValueError("t_recooling_after_first_shot must be 0 (nothing may sit between the first shot and the release).")
+    if getattr(self, "monitor_magnetometer_in_end_measurement", False):
+        raise ValueError("monitor_magnetometer_in_end_measurement must be False (it would add ~223 ms per row).")
+    bad = sorted(k for k in (getattr(self, "authoritative_overrides", None) or {})
+                 if k.startswith(PGC2_FORBIDDEN_OVERRIDE_PREFIXES))
+    if bad:
+        raise ValueError("FORT, plates, PGC, readout, loading, coil and beam settings stay at their stored values; remove "
+                         + str(bad))
+    block = float(self.dummy_variable)
+    if not (math.isfinite(block) and block == int(block) and 0 <= block < PGC2_MAX_BLOCK_INDEX):
+        raise ValueError("dummy_variable is the block index: an integer 0 <= index < %d." % PGC2_MAX_BLOCK_INDEX)
+    block = int(block)
+
+    arms = PGC2_DESIGNS[design]
+    if not getattr(self, "_pgc2_initialized", False):
+        text = open(PGC2_CALIBRATION_PATH, encoding="utf-8").read()
+        cal = _json.loads(text)
+        if cal.get("node") != "Node2" or not all(b in cal.get("beams", {}) for b in ("A1", "A2", "A3", "A4")):
+            raise ValueError("PGC2 calibration file must be Node2's with curves for A1-A4: " + PGC2_CALIBRATION_PATH)
+        fac = {"A1": 1.0, "A2": 1.0, "A3": 1.0, "A4": 1.0}
+        fac[PGC2_TEST_PAIR[0]] = _pgcb_factor_for(cal["beams"][PGC2_TEST_PAIR[0]], 1.0 + PGC2_TEST_X)
+        fac[PGC2_TEST_PAIR[1]] = _pgcb_factor_for(cal["beams"][PGC2_TEST_PAIR[1]], 1.0 - PGC2_TEST_X)
+        if not all(PGCB_FACTOR_MIN <= v <= PGCB_FACTOR_MAX for v in fac.values()):
+            raise ValueError("PGC2 factor outside [%.2f, %.2f]: %s" % (PGCB_FACTOR_MIN, PGCB_FACTOR_MAX, fac))
+        bal = ([1.0, 1.0, 1.0, 1.0], [fac["A1"], fac["A2"], fac["A3"], fac["A4"]])
+        self._pgc2_f1 = [float(bal[b][0]) for b, e in arms]
+        self._pgc2_f2 = [float(bal[b][1]) for b, e in arms]
+        self._pgc2_f3 = [float(bal[b][2]) for b, e in arms]
+        self._pgc2_f4 = [float(bal[b][3]) for b, e in arms]
+        self._pgc2_endpoint = [int(e) for b, e in arms]
+        self._pgc2_design = design
+        for key in (BT_ROW_DATASETS + BT_POINT_DATASETS_KERNEL + PGC2_ROW_DATASETS + PGC2_POINT_DATASETS_KERNEL
+                    + PGC2_POINT_DATASETS_HOST):
+            self.set_dataset(key, [], broadcast=False, persist=False, archive=True)
+        for key, value in (
+            ("pgc2_code_version", PGC2_CODE_VERSION),
+            ("pgc2_design", design),
+            ("pgc2_arms_balance_endpoint", [list(a) for a in arms]),
+            ("pgc2_arm_factors_A1_A2_A3_A4", [[self._pgc2_f1[k], self._pgc2_f2[k], self._pgc2_f3[k], self._pgc2_f4[k]]
+                                             for k in range(len(arms))]),
+            ("pgc2_test_pair", "%s / %s" % PGC2_TEST_PAIR),
+            ("pgc2_test_x", PGC2_TEST_X),
+            ("pgc2_release_us", list(PGC2_RELEASE_US)),
+            ("pgc2_background_us", PGC2_BACKGROUND_US),
+            ("pgc2_rows_rule", "per point (one block): per arm %d release rows (one per grid time), %d zero-release controls "
+             "(FORT on through a grid window), %d background cell(s) (FORT off %.0f us), in a random order seeded by %d + "
+             "block index; ctrl codes 0 release, 1 zero-release control, 2 background. In PGC2 runs the bt_* row datasets "
+             "differ from bt runs: bt_release_mu_of_row is the row's window for every row (controls and background "
+             "cells included), bt_control_of_row is 0 for background cells and bt_gate_of_row is always 1; key every "
+             "analysis on pgc2_ctrl_of_row and never feed these runs to bt_fit or pgcb_gate" % (
+                 len(PGC2_RELEASE_US), PGC2_N_CONTROLS, PGC2_N_BACKGROUND, PGC2_BACKGROUND_US, PGC2_SEED_BASE)),
+            ("pgc2_endpoints", "(a) released 30 us after the post-loading PGC light-off inside the loader copy, no first "
+             "shot; (b) the unchanged first shot, recorded and not gating, then the release 30 us after its light-off; "
+             "(c) the same with the first shot's light off (conditional control). A1-A4 closed 10 us before every "
+             "release; recapture and second shot by the bt science path in every arm"),
+            ("pgc2_fresh_branch_records", "the fresh branch's Atom_loading_time / atom_loading_wall_clock appends sit before "
+             "the MOT-dissipation wait and their 11 ms of slack delays are dropped; the fresh atoms' PGC-to-first-shot gap "
+             "is 1.03 ms as for reused atoms (deployed pgcb loader: 12.03 ms)"),
+            ("pgc2_calibration_json", text),
+            ("pgc2_calibration_sha256", hashlib.sha256(text.encode("utf-8")).hexdigest()),
+            ("pgc2_window", "test factors applied right after the post-loading PGC cooling-DP set and restored right after "
+             "the PGC light-off, in both loader branches; every other stage at the live feedback amplitudes. The MOT "
+             "repump is mixed into the cooling light upstream of A1-A4 (inferred), so the test also scales that beam's "
+             "repump during the 1 ms PGC only"),
+        ):
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+
+    if getattr(self, "_pgc2_design", design) != design:
+        raise ValueError("the PGC2 design must stay constant within a run")
+    arm_s, ctrl_s, win_us, seed = _pgc2_schedule(block, design)
+    self._pgc2_sched_arm = [int(v) for v in arm_s]
+    self._pgc2_sched_ctrl = [int(v) for v in ctrl_s]
+    self._pgc2_sched_window_mu = [np.int64(int(round(w * 1e-6 / self.core.ref_period))) for w in win_us]
+    self._bt_release_mu = np.int64(self._pgc2_sched_window_mu[0])
+    self._bt_wait_mu = np.int64(0)
+    self._bt_ctrl_period = BT_CONTROL_PERIOD
+    self._bt_ctrl_slot = BT_CONTROL_SLOT
+    self._pgc2_t_release = np.int64(0)
+    self._pgc2_t_pgc_off = np.int64(0)
+
+    for _b, _col in (("A1", self._pgc2_f1), ("A2", self._pgc2_f2), ("A3", self._pgc2_f3), ("A4", self._pgc2_f4)):
+        _ch = getattr(self, "stabilizer_AOM_" + _b)
+        if max(_col) * float(_ch.amplitude) > 0.9 * float(_ch.max_ampl):
+            raise ValueError("PGC2: %s factor %.3f x amplitude %.4f > 0.9 x max_ampl %.4f (refused, never clamped)"
+                             % (_b, max(_col), float(_ch.amplitude), float(_ch.max_ampl)))
+
+    _pgc2_kernel(self)
+    self._pgc2_initialized = True  ### only after a completed kernel call: a GVS-retried first attempt re-creates the lists
+
+    for key, value in (("pgc2_block_of_point", block), ("pgc2_seed_of_point", seed)):
+        self.append_to_dataset(key, value)
+
+
+@kernel
+def load_MOT_and_FORT_until_atom_recycle_pgc2(self, f1, f2, f3, f4, rel_a, ctrl):
+    """
+    PGC2 COPY (Node2 2 x 2 PGC vs first readout, 2026-12-05) of load_MOT_and_FORT_until_atom_recycle_pgcb: identical
+    except the ### PGC2 lines: the PGC light-off instant is recorded (CPU only); in both PGC blocks the arm-(a)
+    release slot follows the restore group when rel_a is True (ctrl: zero-release control, FORT left on); the fresh
+    branch's post-PGC records sit before the MOT-dissipation wait, without their slack delays, so the loader returns
+    right after the PGC block in both branches. The PGCB COPY it derives from reads:
+    PGCB COPY (Node2 PGC beam balance, 2026-12-05) of load_MOT_and_FORT_until_atom_recycle: identical except the ### PGCB
+    lines in the two PGC blocks, which set the fiber AOMs A1-A4 to (live feedback amplitude x f1..f4) right after the PGC
+    cooling-DP set and back to the live feedback amplitudes right after the PGC light-off. Nothing outside the PGC light
+    window changes; the stabilizer itself is never written, so nothing can persist.
+
+    Before attempting to load MOT and FORT, it checks if there is already an atom in the FORT. If not, then it turns on the MOT and FORT
+    light at the same time and monitor SPCM0. Turn off the MOT as soon as an atom is trapped.
+
+    Turns ON the following at the beginning:
+        FORT AOM
+        Cooling DP
+        All fiber AOMs
+        MOT RP
+
+    Leaves the following OFF at the end:
+        Cooling DP
+        MOT RP
+
+    :param self: the experiment instance
+    :return:
+    """
+
+    ### First check if there is already an atom in the FORT based on RO2
+    delay(100 * us)
+    if self.measurement > 0:
+        if self.AllSPCMs_RO2/self.t_SPCM_second_shot > self.single_atom_threshold:
+            atom_loaded = True
+
+            ### Lower the FORT to science setpoint
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+            ###########  PGC on the trapped atom  #############
+            if self.do_PGC_after_loading:
+                ### Set the coils to PGC setting
+                self.zotino0.set_dac(
+                    [self.AZ_bottom_volts_PGC, -self.AZ_bottom_volts_PGC, self.AX_volts_PGC, self.AY_volts_PGC],
+                    channels=self.coil_channels)
+                delay(0.4 * ms)
+                ### set the cooling DP AOM to the PGC settings
+                self.dds_cooling_DP.set(frequency=self.f_cooling_DP_PGC, amplitude=self.ampl_cooling_DP_PGC)
+                ### PGCB: this PGC's fiber-AOM amplitudes = the live feedback amplitude x factor (1.0 = original); the
+                ### cooling DP is still off, so no light reaches the atom while they change
+                self.dds_AOM_A1.set(frequency=self.AOM_A1_freq, amplitude=self.stabilizer_AOM_A1.amplitude * f1)
+                self.dds_AOM_A2.set(frequency=self.AOM_A2_freq, amplitude=self.stabilizer_AOM_A2.amplitude * f2)
+                self.dds_AOM_A3.set(frequency=self.AOM_A3_freq, amplitude=self.stabilizer_AOM_A3.amplitude * f3)
+                self.dds_AOM_A4.set(frequency=self.AOM_A4_freq, amplitude=self.stabilizer_AOM_A4.amplitude * f4)
+                delay(5 * us)  ### PGCB
+
+                self.dds_AOM_A1.sw.on()
+                self.dds_AOM_A2.sw.on()
+                self.dds_AOM_A3.sw.on()
+                self.dds_AOM_A4.sw.on()
+                delay(0.1 * ms)
+                if not self.PGC_and_RO_with_on_chip_beams:
+                    self.dds_AOM_A5.sw.on()
+                    self.dds_AOM_A6.sw.on()
+
+                self.dds_cooling_DP.sw.on()  ### turn on cooling
+                self.ttl_repump_switch.off()  ### turn on MOT RP
+                delay(self.t_PGC_after_loading)  ### this is the PGC time
+                self.dds_cooling_DP.sw.off()  ### turn off cooling
+                self.ttl_repump_switch.on()  ### turn off MOT RP
+                self._pgc2_t_pgc_off = now_mu()  ### PGC2 (CPU only): the PGC light-off instant
+                ### PGCB: back to the live feedback amplitudes before anything else (the light is off)
+                self.dds_AOM_A1.set(frequency=self.AOM_A1_freq, amplitude=self.stabilizer_AOM_A1.amplitude)
+                self.dds_AOM_A2.set(frequency=self.AOM_A2_freq, amplitude=self.stabilizer_AOM_A2.amplitude)
+                self.dds_AOM_A3.set(frequency=self.AOM_A3_freq, amplitude=self.stabilizer_AOM_A3.amplitude)
+                self.dds_AOM_A4.set(frequency=self.AOM_A4_freq, amplitude=self.stabilizer_AOM_A4.amplitude)
+                delay(5 * us)  ### PGCB
+                ### PGC2: arm (a) release slot, right after the PGC light-off and the restore group; no readout, check or light
+                ### PGC2: before it. A1-A4 closed as at the bt release; FORT RF off for this row's window (the DDS keeps the science
+                ### PGC2: amplitude); a zero-release control waits the same window with the FORT on.
+                if rel_a:  ### PGC2
+                    delay(10 * us)  ### PGC2
+                    self.dds_AOM_A1.sw.off()  ### PGC2
+                    self.dds_AOM_A2.sw.off()  ### PGC2
+                    self.dds_AOM_A3.sw.off()  ### PGC2
+                    self.dds_AOM_A4.sw.off()  ### PGC2
+                    delay(10 * us)  ### PGC2
+                    self._pgc2_t_release = now_mu()  ### PGC2 (CPU only)
+                    if not ctrl:  ### PGC2
+                        self.dds_FORT.sw.off()  ### PGC2
+                    delay_mu(self._bt_release_mu)  ### PGC2
+                    if not ctrl:  ### PGC2
+                        self.dds_FORT.sw.on()  ### PGC2
+            ###################################################
+        else:
+            atom_loaded = False
+    else:
+        atom_loaded = False
+
+
+    ### load an atom if atom_loaded = False
+    if not atom_loaded:
+
+        if self.monitors_for_atom_loading:
+            measure_Magnetometer(self)
+            delay(1*ms)
+            Sampler_test(self)
+            delay(1*ms)
+
+        ### Set the coils to MOT loading setting
+        self.zotino0.set_dac(
+            [self.AZ_bottom_volts_MOT, self.AZ_top_volts_MOT, self.AX_volts_MOT, self.AY_volts_MOT],
+            channels=self.coil_channels)
+
+        ### set the cooling DP AOM to the MOT settings
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+
+        self.dds_cooling_DP.sw.on()  ### turn on cooling
+        self.ttl_repump_switch.off()  ### turn on MOT RP
+
+        self.dds_AOM_A1.sw.on()
+        self.dds_AOM_A2.sw.on()
+        self.dds_AOM_A3.sw.on()
+        self.dds_AOM_A4.sw.on()
+        delay(0.1 * ms)
+        self.dds_AOM_A5.sw.on()
+        self.dds_AOM_A6.sw.on()
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)
+        self.dds_FORT.sw.on()
+
+        if self.which_node == 'alice':
+            delay(1 * ms)
+            self.zotino0.set_dac([3.5], self.UV_trig_channel)
+
+        max_tries = 100  ### Maximum number of attempts before running the feedback
+        atom_check_time = self.t_atom_check_time
+        try_n = 0
+        t_before_atom = now_mu() ### is used to calculate the loading time of atoms by atom_loading_time = t_after_atom - t_before_atom
+        t_after_atom = now_mu()
+        time_without_atom = 0.0
+
+        AllSPCMs_atom_check_loaded = 0 ### for initilization
+        AllSPCMs_atom_check_not_loaded = 0
+
+        while True:
+            while not atom_loaded and try_n < max_tries:
+                delay(100 * us)  ### Needs a delay of about 100us or maybe less
+                with parallel:
+                    self.ttl_SPCM0_counter.gate_rising(atom_check_time)
+                    self.ttl_SPCM1_counter.gate_rising(atom_check_time)
+                    self.ttl_SPCM0_OtherNode_counter.gate_rising(atom_check_time)
+                    self.ttl_SPCM1_OtherNode_counter.gate_rising(atom_check_time)
+
+                # AllSPCMs_atom_check = int((self.ttl_SPCM0_counter.fetch_count() + self.ttl_SPCM1_counter.fetch_count()) / 2)
+                AllSPCMs_atom_check = int(self.ttl_SPCM0_counter.fetch_count() + \
+                                           self.ttl_SPCM1_counter.fetch_count() + \
+                                           self.ttl_SPCM0_OtherNode_counter.fetch_count() + \
+                                           self.ttl_SPCM1_OtherNode_counter.fetch_count())
+                try_n += 1
+
+                ### To save only one photon counts of unloaded case for each loaded atom. Otherwise, the unloaded counts
+                ### would overwhelm the dataset.
+                if try_n==1:
+                    AllSPCMs_atom_check_not_loaded = AllSPCMs_atom_check
+
+                if AllSPCMs_atom_check / atom_check_time > self.single_atom_threshold_for_loading:
+                    delay(100 * us)  ### Needs a delay of about 100us or maybe less
+                    atom_loaded = True
+                    AllSPCMs_atom_check_loaded = AllSPCMs_atom_check
+
+
+            if atom_loaded:
+                self.set_dataset("time_without_atom", 0.0, broadcast=True) ### resetting time_without_atom when we load an atom
+                t_after_atom = now_mu()
+
+                ### just to check the histogram during atom loading to find a good single_atom_threshold_for_loading
+                self.append_to_dataset("AllSPCMs_atom_check_in_loading", AllSPCMs_atom_check_loaded)
+                self.append_to_dataset("AllSPCMs_atom_check_in_loading", AllSPCMs_atom_check_not_loaded)
+                delay(1 * ms)
+                break  ### Exit the outer loop if an atom is loaded
+
+            #### time_without_atom shows how long is passed from the previous atom loading. Calculated only when try_n > max_tries
+            delay(0.1 * ms)
+            t_no_atom = now_mu()
+            time_without_atom = self.core.mu_to_seconds(t_no_atom - t_before_atom)
+            self.set_dataset("time_without_atom", time_without_atom, broadcast=True)
+
+            ### If max_tries reached and still no atom, run feedback
+            if self.enable_laser_feedback:
+                delay(0.1 * ms) ### necessary to avoid underflow
+
+                ### Same as load_until_atom_smooth_FORT_recycle: the slack is
+                ### eaten by the set_dataset RPC above, NOT by the DRTIO
+                ### crossing -- both destinations measured the same 1 us
+                ### minimum lead, so Node1 is exposed here too. This branch has
+                ### already given up on the current loading attempt, so nothing
+                ### here is timing-critical.
+                self.core.break_realtime()
+
+                ### todo: set cooling_DP frequency to MOT loading in the stabilizer.
+                ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+                self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+                delay(0.1 * ms)
+                run_feedback_and_record_FORT_MM_power(self, record_power = False)
+                self.n_feedback_per_iteration += 1
+                # bug -- microwave dds and FORT are off after AOM feedback; not clear why yet. for now, just turn them back on
+                self.dds_microwaves.sw.on()
+                self.dds_FORT.sw.on()
+                delay(0.1 * ms)
+
+                try_n = 0
+
+        ### The loading loop above drains a few us of slack per iteration:
+        ### host RPCs advance wall clock while the timeline cursor does not
+        ### (set_dataset(broadcast) measured at ~4 us through this master,
+        ### plus print_async and the per-try CPU work), and nothing in the
+        ### loop ever restores it. After a few hundred tries the deficit
+        ### reaches milliseconds and the first RTIO event after the loop --
+        ### this Zotino write, channel 33 -- is submitted in the past.
+        ### Seen at -0.51 ms and -3.58 ms. The loop has just ended and
+        ### nothing here is timing-critical, so restore the slack.
+        self.core.break_realtime()
+
+        if self.which_node == 'alice':
+            self.zotino0.set_dac([0.0], self.UV_trig_channel)
+        delay(100*us)
+
+        ### Set the coils to PGC setting even when we don't want PGC. Effectively, this is turning off coils.
+        self.zotino0.set_dac(
+            [self.AZ_bottom_volts_PGC, -self.AZ_bottom_volts_PGC, self.AX_volts_PGC, self.AY_volts_PGC],
+            channels=self.coil_channels)
+        delay(0.4 * ms)
+
+        self.ttl_repump_switch.on()  ### turn off MOT RP
+        self.dds_cooling_DP.sw.off()  ### turn off cooling
+
+        ### PGC2: the fresh branch's post-PGC records, moved here from the end of the loader (async RPCs; their 1 ms +
+        ### PGC2: 10 ms slack delays dropped: the 51 ms wait below gives the slack). The atom's history is unchanged.
+        self.SPCM0_FORT_science = 0  ### PGC2 (moved)
+        self.atom_loading_time = self.core.mu_to_seconds(t_after_atom - t_before_atom)  ### PGC2 (moved)
+        self.append_to_dataset("Atom_loading_time", self.atom_loading_time)  ### PGC2 (moved)
+        self.append_to_dataset("atom_loading_wall_clock", now_mu())  ### PGC2 (moved; stamped before the dissipation wait)
+        self.n_atom_loaded_per_iteration += 1  ### PGC2 (moved)
+
+        delay(1 * ms)
+        delay(self.t_MOT_dissipation)  # should wait several ms for the MOT to dissipate
+
+        ### Lower the FORT to science setpoint
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+
+        ###########  PGC on the trapped atom  #############
+        if self.do_PGC_after_loading:
+            ### set the cooling DP AOM to the PGC settings
+            self.dds_cooling_DP.set(frequency=self.f_cooling_DP_PGC, amplitude=self.ampl_cooling_DP_PGC)
+            ### PGCB: this PGC's fiber-AOM amplitudes = the live feedback amplitude x factor (1.0 = original); the
+            ### cooling DP is still off, so no light reaches the atom while they change
+            self.dds_AOM_A1.set(frequency=self.AOM_A1_freq, amplitude=self.stabilizer_AOM_A1.amplitude * f1)
+            self.dds_AOM_A2.set(frequency=self.AOM_A2_freq, amplitude=self.stabilizer_AOM_A2.amplitude * f2)
+            self.dds_AOM_A3.set(frequency=self.AOM_A3_freq, amplitude=self.stabilizer_AOM_A3.amplitude * f3)
+            self.dds_AOM_A4.set(frequency=self.AOM_A4_freq, amplitude=self.stabilizer_AOM_A4.amplitude * f4)
+            delay(5 * us)  ### PGCB
+            if self.PGC_and_RO_with_on_chip_beams:
+                self.dds_AOM_A5.sw.off()
+                self.dds_AOM_A6.sw.off()
+            self.ttl_repump_switch.off()  ### turn on MOT RP
+            self.dds_cooling_DP.sw.on()  ### turn on cooling
+            # delay(10 * us)
+
+            delay(self.t_PGC_after_loading)  ### this is the PGC time
+            self.ttl_repump_switch.on()  ### turn off MOT RP
+            self.dds_cooling_DP.sw.off()  ### turn off cooling
+            self._pgc2_t_pgc_off = now_mu()  ### PGC2 (CPU only): the PGC light-off instant
+            ### PGCB: back to the live feedback amplitudes before anything else (the light is off)
+            self.dds_AOM_A1.set(frequency=self.AOM_A1_freq, amplitude=self.stabilizer_AOM_A1.amplitude)
+            self.dds_AOM_A2.set(frequency=self.AOM_A2_freq, amplitude=self.stabilizer_AOM_A2.amplitude)
+            self.dds_AOM_A3.set(frequency=self.AOM_A3_freq, amplitude=self.stabilizer_AOM_A3.amplitude)
+            self.dds_AOM_A4.set(frequency=self.AOM_A4_freq, amplitude=self.stabilizer_AOM_A4.amplitude)
+            delay(5 * us)  ### PGCB
+            ### PGC2: arm (a) release slot, right after the PGC light-off and the restore group; no readout, check or light
+            ### PGC2: before it. A1-A4 closed as at the bt release; FORT RF off for this row's window (the DDS keeps the science
+            ### PGC2: amplitude); a zero-release control waits the same window with the FORT on.
+            if rel_a:  ### PGC2
+                delay(10 * us)  ### PGC2
+                self.dds_AOM_A1.sw.off()  ### PGC2
+                self.dds_AOM_A2.sw.off()  ### PGC2
+                self.dds_AOM_A3.sw.off()  ### PGC2
+                self.dds_AOM_A4.sw.off()  ### PGC2
+                delay(10 * us)  ### PGC2
+                self._pgc2_t_release = now_mu()  ### PGC2 (CPU only)
+                if not ctrl:  ### PGC2
+                    self.dds_FORT.sw.off()  ### PGC2
+                delay_mu(self._bt_release_mu)  ### PGC2
+                if not ctrl:  ### PGC2
+                    self.dds_FORT.sw.on()  ### PGC2
+        ###################################################
+
+        ### PGC2: the post-PGC records were moved before the MOT-dissipation wait; the loader returns here
+
+
+@kernel
+def first_shot_dark_pgc2(self):
+    """
+    PGC2 DARK COPY of first_shot (Node2 2 x 2 conditional control (c), 2026-12-05): the same instants, A1-A4 RF,
+    FORT write, SPCM gates and delays, but the cooling DP and the MOT repump stay OFF (their two light-on edges are
+    replaced by off writes at the same instants) and there is no chopped-readout branch (the host refuses
+    use_chopped_readout). The gates count the dark background. first_shot reads:
+    first atom readout.
+
+    Turns on:
+        Cooling DP
+        MOT RP
+        All 6 fiber AOMs
+
+    Turns off at the end:
+        Cooling DP
+        MOT RP
+
+    :return:
+    """
+
+    ### set the FORT AOM to the science settings
+    self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+    ### set the cooling DP AOM to the readout settings
+    self.dds_cooling_DP.set(frequency=self.f_cooling_DP_RO, amplitude=self.ampl_cooling_DP_RO)
+
+    self.ttl_repump_switch.on()  ### PGC2 DARK: repump stays blocked (first_shot: .off() = repump on)
+    self.dds_cooling_DP.sw.off()  ### PGC2 DARK: cooling stays off (first_shot: .on())
+    delay(0.1 * ms)
+
+    # self.zotino0.set_dac([3.5], self.Osc_trig_channel)  ### for triggering oscilloscope
+
+    self.dds_AOM_A1.sw.on()
+    self.dds_AOM_A2.sw.on()
+    self.dds_AOM_A3.sw.on()
+    self.dds_AOM_A4.sw.on()
+    if not self.PGC_and_RO_with_on_chip_beams:
+        self.dds_AOM_A5.sw.on()
+        self.dds_AOM_A6.sw.on()
+    delay(0.1 * ms)
+
+    ### PGC2 DARK: first_shot's non-chopped branch, unchanged
+    # self.ttl_repump_switch.off()  ### turn on MOT RP
+    # self.dds_cooling_DP.sw.on()  ### Turn on cooling
+    # delay(0.1 * ms)
+    # self.zotino0.set_dac([3.5], self.Osc_trig_channel)  ### for triggering oscilloscope
+    # delay(0.1 * ms)
+    # self.zotino0.set_dac([0.0], self.Osc_trig_channel)
+    # delay(1 * ms)
+    with parallel:
+        self.ttl_SPCM0_counter.gate_rising(self.t_SPCM_first_shot)
+        self.ttl_SPCM1_counter.gate_rising(self.t_SPCM_first_shot)
+        self.ttl_SPCM0_OtherNode_counter.gate_rising(self.t_SPCM_first_shot)
+        self.ttl_SPCM1_OtherNode_counter.gate_rising(self.t_SPCM_first_shot)
+
+    self.SPCM0_RO1 = self.ttl_SPCM0_counter.fetch_count()
+    self.SPCM1_RO1 = self.ttl_SPCM1_counter.fetch_count()
+    self.SPCM0_OtherNode_RO1 = self.ttl_SPCM0_OtherNode_counter.fetch_count()
+    self.SPCM1_OtherNode_RO1 = self.ttl_SPCM1_OtherNode_counter.fetch_count()
+    self.AllSPCMs_RO1 = self.SPCM0_RO1 + self.SPCM1_RO1 + self.SPCM0_OtherNode_RO1 + self.SPCM1_OtherNode_RO1
+    delay(0.1 * ms)
+    self.dds_cooling_DP.sw.off() ### turn off cooling
+    self.ttl_repump_switch.on() ### turn off MOT RP
+    delay(10 * us)
+
+    # self.zotino0.set_dac([0.0], self.Osc_trig_channel)
+
+
+@kernel
+def _pgc2_kernel(self):
+    """
+    PGC2 KERNEL (Node2 2 x 2: is a PGC-stage temperature difference erased by the first readout? 2026-12-05) = the PGCB
+    science kernel with these changes (### PGC2): no DMA (no optical pumping in this diagnostic); each row's arm
+    (balance x endpoint), control type (0 release, 1 zero-release control, 2 background cell) and window come from the
+    host's per-point schedule; one load per row and no confirm loop, so no readout gates a row and every trial is kept;
+    arm (a): released inside load_MOT_and_FORT_until_atom_recycle_pgc2 30 us after the PGC light-off (no first shot in
+    the row; RO1 recorded as -1); arm (b): the science kernel's pre-RO1 lines, first_shot unchanged (recorded, not
+    gating), 10 us, A1-A4 closed, 10 us, the release; arm (c): the same with first_shot_dark_pgc2; then the bt kernel's
+    post-release path verbatim in every arm (recapture at science, second shot); per-row records (arm, control type,
+    window, release start, PGC light-off, first-shot end, loads) and per-point records.
+    """
+
+    self.core.reset()
+    delay(1 * ms)
+
+    ### BT: parity_11 moves the 780 waveplates here (move_to_target_deg x 2, delay(10 ms)); not done
+    self.core.reset()
+
+    self.n_feedback_per_iteration = 2  ### BT (record only, as the holding kernels)
+    self.n_atom_loaded_per_iteration = 0  ### BT (record only)
+
+    if self.enable_laser_feedback:
+        delay(0.1 * ms)
+        ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_RO setting during feedback.
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+        run_feedback_and_record_FORT_MM_power(self)
+        self.dds_microwaves.sw.on()
+
+    self.core.reset()
+    self.dds_microwaves.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_microwaves.set(frequency=self.f_microwaves_11_dds, amplitude=dB_to_V(self.p_microwaves))
+    delay(1 * ms)
+    self.dds_microwaves.sw.on()  ### turns on the DDS not the switch
+    self.ttl_microwave_switch.on()  ### close the switch
+
+    self.dds_MW_RF.set_phase_mode(PHASE_MODE_ABSOLUTE)
+    self.dds_MW_RF.set(frequency=self.f_MW_RF_dds, amplitude=dB_to_V(self.p_MW_RF_dds))
+    self.dds_MW_RF.sw.off()
+    delay(1 * ms)
+
+    ### BT: the point's FORT amplitudes after the feedback, and the FORT APD at the science amplitude and with the FORT RF
+    ### off (200 samples each, 1 ms settling; the holding kernels' block at amplitudes[1]). No atom is held here. Placed
+    ### after the last core.reset() so no reset can discard its events. Leaves the FORT on at the loading amplitude.
+    a_fb0 = self.stabilizer_FORT.amplitudes[0]
+    a_fb1 = self.stabilizer_FORT.amplitudes[1]
+    a_fb2 = self.stabilizer_FORT.amplitudes[2]
+    APD_buf = np.array([0.0] * 8)
+    level_APD_V = 0.0
+    level_APD_dark_V = 0.0
+    self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+    self.dds_FORT.sw.on()
+    delay(1 * ms)
+    for i in range(200):
+        if self.which_node == 'alice':
+            self.sampler1.sample(APD_buf)
+        elif self.which_node == 'bob':
+            self.sampler0.sample(APD_buf)
+        delay(0.1 * ms)
+        level_APD_V += APD_buf[6]
+    level_APD_V /= 200
+    self.dds_FORT.sw.off()
+    delay(1 * ms)
+    for i in range(200):
+        if self.which_node == 'alice':
+            self.sampler1.sample(APD_buf)
+        elif self.which_node == 'bob':
+            self.sampler0.sample(APD_buf)
+        delay(0.1 * ms)
+        level_APD_dark_V += APD_buf[6]
+    level_APD_dark_V /= 200
+    self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)
+    self.dds_FORT.sw.on()
+    delay(0.1 * ms)
+    self.core.break_realtime()
+    delay(1 * ms)
+
+    delay(10 * ms)  ### PGC2: no DMA (no optical pumping in this diagnostic)
+
+    self.measurement = 0  # advances in end_measurement
+
+    self.core.break_realtime()
+
+    while self.measurement < self.n_measurements:
+
+        ### BT (CPU only, no RTIO event): the row type, the loader count before this row, and the row records' defaults
+        ### PGC2 (CPU only, no RTIO event): this row's arm, control type and window from the per-point schedule
+        arm = self._pgc2_sched_arm[self.measurement]
+        ctype = self._pgc2_sched_ctrl[self.measurement]
+        self._bt_release_mu = self._pgc2_sched_window_mu[self.measurement]
+        is_control = ctype == 1
+        endpoint = self._pgc2_endpoint[arm]
+        t_ro1_end = int64(-1)
+        loads_before = self.n_atom_loaded_per_iteration
+        gate = 0
+        t_release = int64(0)
+        release_mu = int64(0)
+        f1 = self._pgc2_f1[arm]  ### PGC2
+        f2 = self._pgc2_f2[arm]  ### PGC2
+        f3 = self._pgc2_f3[arm]  ### PGC2
+        f4 = self._pgc2_f4[arm]  ### PGC2
+        rel_a = endpoint == 0  ### PGC2
+
+        self.core.break_realtime()
+        self.ttl_exc0_switch.on()  # turns off the excitation
+        delay(1 * ms)
+
+        ### PGC2: one load per row, no confirm loop (no readout gates the row; every trial is kept)
+        load_MOT_and_FORT_until_atom_recycle_pgc2(self, f1, f2, f3, f4, rel_a, is_control)
+        if rel_a:
+            ### PGC2 arm (a): released inside the loader 30 us after the PGC light-off; no first shot in this row
+            t_release = self._pgc2_t_release
+            self.SPCM0_RO1 = -1
+            self.SPCM1_RO1 = -1
+            self.SPCM0_OtherNode_RO1 = -1
+            self.SPCM1_OtherNode_RO1 = -1
+            self.AllSPCMs_RO1 = -1
+        else:
+            ### PGC2 arms (b) and (c): the science kernel's pre-RO1 lines, then the unchanged first_shot (b) or its dark
+            ### copy (c), recorded and not gating; the release 30 us after the first-shot light-off
+            delay(1 * ms)
+            self.ttl_microwave_switch.on()  ### close the switch
+            delay(20*us)
+            self.dds_microwaves.sw.on()  ### turns on the DDS not the switch
+
+            if endpoint == 1:
+                first_shot(self)
+            else:
+                first_shot_dark_pgc2(self)
+            t_ro1_end = now_mu()  ### PGC2 (CPU only): first-shot light-off + 10 us
+
+            delay(10 * us)
+            self.dds_AOM_A1.sw.off()
+            self.dds_AOM_A2.sw.off()
+            self.dds_AOM_A3.sw.off()
+            self.dds_AOM_A4.sw.off()
+            delay(10 * us)
+
+            ### PGC2 arms (b)/(c) release slot (first-shot light-off + 30 us)
+            t_release = now_mu()
+            if not is_control:
+                self.dds_FORT.sw.off()
+            delay_mu(self._bt_release_mu)
+            if not is_control:
+                self.dds_FORT.sw.on()
+        gate = 1
+        release_mu = self._bt_release_mu
+
+        ### PGC2: the bt kernel's post-release path, verbatim, in every arm
+        delay(20 * us)
+        excitation_cycle = 1
+
+        delay(5*us)
+        ### Restore feedback amplitudes while RF switches are off
+        self.dds_AOM_A5.set(frequency=self.AOM_A5_freq, amplitude=self.stabilizer_AOM_A5.amplitude)
+        self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self.stabilizer_AOM_A6.amplitude)
+
+        delay(1 * ms)
+        second_shot(self)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        delay(1 * ms)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+        self.dds_AOM_A6.sw.off()
+
+
+        end_measurement(self)  ### BT: no `self.measurement -= 1` before it (parity_11 counts heralds; here a row is one)
+
+        ### BT (record only): per-row records under end_measurement's guard, so row i matches row i of AllSPCMs_RO1/RO2
+        ### (after their seed rows)
+        if not self.in_health_check:
+            self.append_to_dataset('bt_control_of_row', 1 if is_control else 0)
+            self.append_to_dataset('bt_gate_of_row', gate)
+            self.append_to_dataset('bt_release_mu_of_row', release_mu)
+            self.append_to_dataset('bt_release_start_mu_of_row', t_release)
+            self.append_to_dataset('bt_loads_of_row', self.n_atom_loaded_per_iteration - loads_before)
+            self.append_to_dataset('bt_level_amplitude_of_row', self.stabilizer_FORT.amplitudes[1])
+            self.append_to_dataset('pgc2_arm_of_row', arm)  ### PGC2 (record only)
+            self.append_to_dataset('pgc2_ctrl_of_row', ctype)  ### PGC2 (record only)
+            self.append_to_dataset('pgc2_pgc_off_mu_of_row', self._pgc2_t_pgc_off)  ### PGC2 (record only)
+            self.append_to_dataset('pgc2_ro1_end_mu_of_row', t_ro1_end)  ### PGC2 (record only)
+            self.core.break_realtime()
+
+        delay(5 * ms)
+
+        self.append_to_dataset('n_excitation_cycles', excitation_cycle)
+        delay(1 * ms)
+
+    self.core.break_realtime()
+    delay(1 * ms)
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.append_to_dataset('bt_amplitude_loading_of_point', a_fb0)
+    self.append_to_dataset('bt_amplitude_science_of_point', a_fb1)
+    self.append_to_dataset('bt_amplitude_holding_of_point', a_fb2)
+    self.append_to_dataset('bt_APD_level_V_of_point', level_APD_V)
+    self.append_to_dataset('bt_APD_dark_V_of_point', level_APD_dark_V)
+    self.append_to_dataset('pgc2_A1_amplitude_of_point', self.stabilizer_AOM_A1.amplitude)  ### PGC2 (record only)
+    self.append_to_dataset('pgc2_A2_amplitude_of_point', self.stabilizer_AOM_A2.amplitude)  ### PGC2 (record only)
+    self.append_to_dataset('pgc2_A3_amplitude_of_point', self.stabilizer_AOM_A3.amplitude)  ### PGC2 (record only)
+    self.append_to_dataset('pgc2_A4_amplitude_of_point', self.stabilizer_AOM_A4.amplitude)  ### PGC2 (record only)
+    delay(5 * ms)
+
+
+###############################################################################
+# FORT trap frequency, v3 (2026-12-05): v2 plus the FORT DDS RAM re-record after every loader feedback re-run that
+# moved the stabilized modulation level, and per-row RAM provenance (upgrade note trap_frequency_RAM_AM_3.md)
+###############################################################################
+
+### Reuses every TF_ / TF2_ constant and tf_ram_plan / tf_ram_table (above); new names only.
+TF3_CODE_VERSION = "20261205_trap_frequency_RAM_AM_v3"
+### capacity of the per-point re-record log; a re-record beyond it still happens (only its log entry is dropped:
+### tf3_n_rebakes_of_point counts every re-record and the provenance checker reports the overflow)
+TF3_REBAKE_LOG_CAP = 256
+### per point, recorded by the kernel: three scalars, then three lists of n_measurements (row i = measurement i, at its
+### RAM window entry)
+TF3_POINT_DATASETS_KERNEL = (
+    "tf3_n_rebakes_of_point", "tf3_ram_amplitude_last_of_point", "tf3_ram_checksum_of_point",
+    "tf3_row_baseline_of_point", "tf3_row_level_amplitude_of_point", "tf3_row_ram_version_of_point",
+)
+### one entry per re-record, all points in order (tf3_rebake_point = position of the point in the *_of_point datasets)
+TF3_REBAKE_DATASETS = (
+    "tf3_rebake_point", "tf3_rebake_row", "tf3_rebake_feedback_count", "tf3_rebake_old_amplitude",
+    "tf3_rebake_new_amplitude", "tf3_rebake_checksum",
+)
+
+
+def trap_frequency_RAM_AM_science_3_experiment(self):
+    """trap_frequency_RAM_AM_science_2_experiment plus the RAM re-record after a loader feedback re-run that moved
+    amplitudes[1], and per-row RAM provenance (_trap_frequency_RAM_AM_3_host). Host entry point. Do not add @kernel."""
+    _trap_frequency_RAM_AM_3_host(self, 1)
+
+
+def trap_frequency_RAM_AM_holding_3_experiment(self):
+    """trap_frequency_RAM_AM_holding_2_experiment plus the RAM re-record after a loader feedback re-run that moved
+    amplitudes[2], and per-row RAM provenance (_trap_frequency_RAM_AM_3_host). Host entry point. Do not add @kernel."""
+    _trap_frequency_RAM_AM_3_host(self, 2)
+
+
+def _trap_frequency_RAM_AM_3_host(self, level):
+    """Host part of trap_frequency_RAM_AM_{science,holding}_3_experiment (2026-12-05): _trap_frequency_RAM_AM_2_host
+    (unchanged above; it and v1 describe the scan variables, the waveform and the per-point records) plus the ### TF3
+    lines. v2 bakes the FORT RAM once per scan point from a0 = stabilizer_FORT.amplitudes[level] right after the point's
+    feedback, but a loading attempt that reaches max_tries without an atom re-runs the feedback inside the loader, which
+    can move amplitudes[level]: every later window of that point played words built from the old a0 (v2 counted those
+    rows in tf_n_stale_rows_of_point). v3 re-records the RAM right after every loader feedback re-run that moved
+    amplitudes[level] (load_until_atom_smooth_FORT_recycle_tf3: no atom is held there and the FORT RF is off) with the
+    point's RAM-load sequence, so every window plays a waveform built from the latest feedback baseline; the stale count
+    compares with the baseline the RAM holds (expected 0). No new ExperimentVariables; feedback stays enabled.
+    Provenance, from kernel lists recorded once per point (no per-row RPC): per row (one list of n_measurements per
+    point) tf3_row_baseline_of_point (the baseline the RAM held at the row's window entry),
+    tf3_row_level_amplitude_of_point (amplitudes[level] there) and tf3_row_ram_version_of_point (re-records so far; 0 =
+    the point-start load); per point tf3_n_rebakes_of_point, tf3_ram_amplitude_last_of_point and
+    tf3_ram_checksum_of_point (of the point-start words); per re-record, flat and in order, tf3_rebake_point / _row /
+    _feedback_count / _old_amplitude / _new_amplitude / _checksum (tf3_checksum_rule)."""
+    f_target = float(self.f_Rigol_modulation)
+    m = float(self.dummy_variable)
+    t_mod = float(self.t_FORT_modulation)
+    if not (math.isfinite(f_target) and 5e3 <= f_target <= 1e6):
+        raise ValueError("f_Rigol_modulation is the modulation frequency in Hz: 5 kHz to 1 MHz.")
+    if not (math.isfinite(m) and 0.0 < m <= 0.3):
+        raise ValueError("dummy_variable is the RF amplitude modulation fraction m: 0 < m <= 0.3.")
+    if not (math.isfinite(t_mod) and 50e-6 <= t_mod <= 0.1):
+        raise ValueError("t_FORT_modulation is the modulation window in s: 50 us to 100 ms.")
+    if not self.enable_laser_feedback:
+        raise ValueError("enable_laser_feedback must be True (else the science and holding amplitudes are 0).")
+    if level == 2 and not self.set_point_FORT_APD_holding > 0.0:
+        raise ValueError("set_point_FORT_APD_holding must be > 0.")
+    if self.n_measurements % TF_CONTROL_PERIOD != 0:
+        raise ValueError("n_measurements must be a multiple of %d (one control per %d rows)."
+                         % (TF_CONTROL_PERIOD, TF_CONTROL_PERIOD))
+    if not str(getattr(self, "scan_variable1", None) or "f_Rigol_modulation").startswith("f_Rigol_modulation"):
+        raise ValueError("Scan f_Rigol_modulation (the modulation frequency) as scan variable 1.")
+
+    t_dds = 4.0 / float(self.dds_FORT.sysclk)
+    P, Nm, M, f_act = tf_ram_plan(f_target, t_dds)
+    table = tf_ram_table(P, Nm)
+    n_periods = max(1, int(round(t_mod * f_act)))
+    t_window = n_periods / f_act
+    window_mu = int(round(t_window * 1e9)) - TF_EXIT_LEAD_MU
+    if window_mu <= 0:
+        raise ValueError("Modulation window shorter than the RAM exit.")
+
+    ### v2: the check's strobe in RTIO mu (1 ns): T = one RAM table period (P modulation periods), the reads a whole number
+    ### of periods apart, the window a whole number of periods (its exit lands TF_EXIT_LEAD_MU after the delay, as a row's)
+    T_mu = int(round(Nm * M * t_dds * 1e9))
+    ### every gap between successive reads >= TF2_STROBE_MIN_SPACING_MU, including the bin wrap 15 -> 0 (Ts - 15 T / 16)
+    Ts_mu = -(-(TF2_STROBE_MIN_SPACING_MU + ((TF2_N_BINS - 1) * T_mu) // TF2_N_BINS) // T_mu) * T_mu
+    offsets = [TF2_STROBE_LEAD_MU + j * Ts_mu + ((j % TF2_N_BINS) * T_mu) // TF2_N_BINS for j in range(TF2_N_STROBE)]
+    W_mu = TF2_STROBE_LEAD_MU + TF2_N_STROBE * Ts_mu + TF2_STROBE_TAIL_MU + TF_EXIT_LEAD_MU
+    W_mu = -(-W_mu // T_mu) * T_mu
+
+    if not getattr(self, "_tf3_initialized", False):  ### TF3
+        for key in (TF_POINT_DATASETS_HOST + TF_POINT_DATASETS_KERNEL + TF2_POINT_DATASETS_HOST  ### TF3
+                    + TF2_POINT_DATASETS_KERNEL + TF3_POINT_DATASETS_KERNEL + TF3_REBAKE_DATASETS):  ### TF3
+            self.set_dataset(key, [], broadcast=False, persist=False, archive=True)
+        for key, value in (
+            ("tf_code_version", TF3_CODE_VERSION),  ### TF3
+            ("tf2_check_rule", "per scan point, no atom held, after the RAM load: APD at the science single tone "
+             "(%d samples), [holding: step to amplitudes[2]], dwell, RAM entry on the modulated words as a row, %d Sampler "
+             "reads at %d phase bins of the RAM table period (bin b = modulation phase P b / %d), exit to amplitudes[1] "
+             "as a row, 1 ms, APD at the science single tone again (%d samples); nothing but Sampler events inside the "
+             "window" % (TF2_N_APD_CHECK, TF2_N_STROBE, TF2_N_BINS, TF2_N_BINS, TF2_N_APD_CHECK)),
+            ("tf_control_rule", "row i of a scan point is an unmodulated control iff i %% %d == %d"
+             % (TF_CONTROL_PERIOD, TF_CONTROL_SLOT)),
+            ("tf_waveform", "RAM words a0 (1 + m s_k): s_k = 0 for %d constant words at each end, sin(2 pi P (j + 1/2)"
+             " / Nm) for the Nm modulated words; continuous recirculate at step M; f = P / (Nm M t_DDS); the"
+             " control plays words 0..%d" % (TF_N_CONST_WORDS, TF_N_CONST_WORDS - 1)),
+            ("tf_t_DDS_s", t_dds),
+            ("tf_exit_lead_mu", TF_EXIT_LEAD_MU),
+            ("tf_dwell_s", TF_DWELL_S),
+            ("tf3_checksum_rule", "per RAM load (the point start and every re-record): chk = sum over k = 0..n-1 "  ### TF3
+             "of (k + 1) u_k (int64), u_k = RAM word k as an unsigned 32-bit value = ASF_k << 18, ASF_k = "  ### TF3
+             "round half away from zero of a (1 + m s_k) x 16383 (amplitude_to_ram as compiled), a = that "  ### TF3
+             "load's baseline"),  ### TF3
+            ("tf3_rebake_rule", "after every loader feedback re-run (max_tries without an atom) that moved "  ### TF3
+             "stabilizer_FORT.amplitudes[level] away from the baseline the RAM holds: the point's RAM-load "  ### TF3
+             "sequence at the new amplitude, RF off, no atom held; row i plays the RAM version "  ### TF3
+             "tf3_row_ram_version_of_point[i] (0 = the point-start load)"),  ### TF3
+            ("tf3_rebake_log_cap", TF3_REBAKE_LOG_CAP),  ### TF3
+        ):
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+        self._tf3_initialized = True  ### TF3
+        self._tf3_points_done = 0  ### TF3: completed points = position of the next point in the *_of_point datasets
+        self._tf3_n_rows = int(self.n_measurements)  ### TF3
+
+    if int(self.n_measurements) != self._tf3_n_rows:  ### TF3: per-row records: one list of n_measurements per point
+        raise ValueError("n_measurements must stay the same within a trap_frequency_RAM_AM v3 run.")  ### TF3
+    # Private, run-local inputs to the kernel; not experiment variables.
+    self._tf_level = int(level)
+    self._tf_m = m
+    self._tf_table = table
+    self._tf_n_words = len(table)
+    self._tf_step = int(M)
+    self._tf_mod_start = TF_N_CONST_WORDS
+    self._tf_mod_end = TF_N_CONST_WORDS + Nm - 1
+    self._tf_ctrl_end = TF_N_CONST_WORDS - 1
+    self._tf_window_mu = np.int64(window_mu)
+    self._tf_dwell = TF_DWELL_S
+    self._tf_ctrl_period = TF_CONTROL_PERIOD
+    self._tf_ctrl_slot = TF_CONTROL_SLOT
+    self._tf2_n_strobe = TF2_N_STROBE
+    self._tf2_strobe_off_mu = np.array(offsets, dtype=np.int64)
+    self._tf2_exit_at_mu = np.int64(W_mu - TF_EXIT_LEAD_MU)
+
+    ### TF3: per-call kernel state and buffers (fresh lists every call: an underflow retry starts clean)
+    self._tf3_a0 = 0.0  ### TF3
+    self._tf3_n_rebake = 0  ### TF3
+    self._tf3_point_index = self._tf3_points_done  ### TF3
+    self._tf3_ram_amp = [0.0] * len(table)  ### TF3
+    self._tf3_ram_words = [0] * len(table)  ### TF3
+    self._tf3_row_baseline = [-1.0] * int(self.n_measurements)  ### TF3
+    self._tf3_row_level_amplitude = [-1.0] * int(self.n_measurements)  ### TF3
+    self._tf3_row_ram_version = [-1] * int(self.n_measurements)  ### TF3
+    self._tf3_rb_cap = TF3_REBAKE_LOG_CAP  ### TF3
+    self._tf3_rb_row = [-1] * TF3_REBAKE_LOG_CAP  ### TF3
+    self._tf3_rb_feedback = [-1] * TF3_REBAKE_LOG_CAP  ### TF3
+    self._tf3_rb_old = [0.0] * TF3_REBAKE_LOG_CAP  ### TF3
+    self._tf3_rb_new = [0.0] * TF3_REBAKE_LOG_CAP  ### TF3
+    self._tf3_rb_checksum = [np.int64(0)] * TF3_REBAKE_LOG_CAP  ### TF3
+    _trap_frequency_RAM_AM_3_kernel(self)  ### TF3
+
+    # Per-point records, after the kernel returned (an underflow retry appends nothing twice).
+    for key, value in (
+        ("tf_level_of_point", int(level)), ("tf_f_mod_target_Hz_of_point", f_target), ("tf_f_mod_Hz_of_point", f_act),
+        ("tf_ram_periods_of_point", int(P)), ("tf_ram_mod_words_of_point", int(Nm)), ("tf_ram_step_of_point", int(M)),
+        ("tf_ram_words_of_point", len(table)), ("tf_m_RF_of_point", m), ("tf_t_mod_requested_s_of_point", t_mod),
+        ("tf_t_window_s_of_point", t_window), ("tf_n_periods_of_point", n_periods),
+        ("tf2_strobe_period_mu_of_point", T_mu), ("tf2_strobe_spacing_mu_of_point", Ts_mu),
+        ("tf2_check_window_mu_of_point", W_mu),
+    ):
+        self.append_to_dataset(key, value)
+    self._tf3_points_done += 1  ### TF3: after a completed kernel only (an underflow retry keeps the index)
+
+
+@kernel
+def _trap_frequency_RAM_AM_3_kernel(self):
+    """Kernel of trap_frequency_RAM_AM_{science,holding}_3_experiment; inputs from _trap_frequency_RAM_AM_3_host. The v2
+    kernel line for line plus the ### TF3 lines: the checksum of the point-start words, self._tf3_a0 (the baseline the RAM
+    holds; the loader copy's re-record updates it), the loader copy, the stale count against self._tf3_a0, the per-row
+    provenance at the window entry and the per-point TF3 records."""
+    self.core.reset()
+    delay(1 * ms)
+    self.require_D1_lock_to_advance = False  # override experiment variable
+
+    ### this scan point's set points, written before the feedback (the stabilizer copied the stored ones at prepare,
+    ### so an overridden set point would not reach the loop otherwise)
+    self.stabilizer_FORT.set_points[1] = self.set_point_FORT_APD_science
+    self.stabilizer_FORT.set_points[2] = self.set_point_FORT_APD_holding
+
+    self.n_feedback_per_iteration = 2
+    self.n_atom_loaded_per_iteration = 0
+
+    delay(0.1 * ms)  ### necessary to avoid underflow
+    ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+    self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+    delay(0.1 * ms)
+    run_feedback_and_record_FORT_MM_power(self)
+    delay(1 * ms)
+
+    level = self._tf_level
+    m = self._tf_m
+    a0 = self.stabilizer_FORT.amplitudes[level]
+    a_fb0 = self.stabilizer_FORT.amplitudes[0]
+    a_fb1 = self.stabilizer_FORT.amplitudes[1]
+    a_fb2 = self.stabilizer_FORT.amplitudes[2]
+    if a0 <= 0.0:
+        raise ValueError("The stabilized FORT amplitude at the modulation level is not positive.")
+    if a0 * (1.0 + m) > self.stabilizer_FORT.max_ampl:
+        raise ValueError("The RAM peak amplitude a0 (1 + m) exceeds the FORT max_ampl.")
+
+    ### static FORT APD at a0, a0 (1 + m), a0 (1 - m) and dark (RF off, MOT AOMs on), 200 samples each: the local
+    ### RF -> optical response that maps m to the optical modulation depth
+    APD_buf = np.array([0.0] * 8)
+    apd = [0.0, 0.0, 0.0, 0.0]
+    for j in range(4):
+        if j < 3:
+            amp = a0
+            if j == 1:
+                amp = a0 * (1.0 + m)
+            if j == 2:
+                amp = a0 * (1.0 - m)
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=amp)
+            self.dds_FORT.sw.on()
+        else:
+            self.dds_FORT.sw.off()
+        delay(1 * ms)
+        acc = 0.0
+        for i in range(200):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            acc += APD_buf[6]
+        apd[j] = acc / 200
+    self.core.break_realtime()
+    delay(1 * ms)
+
+    ### RAM load with the FORT RF switched off: profile 7 holds the RAM range from this IO_UPDATE until the single
+    ### tone below (read as a single tone it is ~0 amplitude). No atom is held at this point.
+    n = self._tf_n_words
+    ram_amp = [0.0] * n
+    for i in range(n):
+        ram_amp[i] = a0 * (1.0 + m * self._tf_table[i])
+    ram_words = [0] * n
+    self.dds_FORT.amplitude_to_ram(ram_amp, ram_words)
+    chk = int64(0)  ### TF3: checksum of the words written (tf3_checksum_rule)
+    for i in range(n):  ### TF3
+        chk += int64(i + 1) * (int64((ram_words[i] >> 16) & 0xffff) * 65536  ### TF3
+                               + int64(ram_words[i] & 0xffff))  ### TF3
+    self.core.break_realtime()
+    delay(1 * ms)
+    self.dds_FORT.sw.off()
+    self.dds_FORT.set_cfr1(ram_enable=0)
+    self.dds_FORT.set_profile_ram(start=0, end=n - 1, step=self._tf_step, profile=7, mode=TF_RAM_MODE_CONT_RAMPUP)
+    self.dds_FORT.cpld.io_update.pulse_mu(8)
+    self.dds_FORT.write_ram(ram_words)
+    self.core.break_realtime()  ### write_ram leaves <= 67 us of slack
+    delay(1 * ms)
+    self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)  ### single tone (loading)
+    self.dds_FORT.sw.on()
+    self._tf3_a0 = a0  ### TF3: the baseline the RAM holds from here on (the loader copy re-records and updates it)
+    self._tf3_n_rebake = 0  ### TF3
+    ### v2: no-atom check of the RAM path, once per point (no atom is held: the trap was dark during the RAM load).
+    ### APD at the science single tone; [holding: the row's abrupt step]; the row's dwell and RAM entry on the modulated
+    ### words; inside the window only Sampler reads (stroboscopic, 16 phase bins of the RAM table period); the row's exit
+    ### to the science single tone; APD at the science single tone again. The finally block leaves the FORT DDS in single
+    ### tone at loading with RAM off, as before this block, also when the check raised.
+    bins = [0.0] * 16
+    v_before = 0.0
+    v_after = 0.0
+    v_window = 0.0
+    try:
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+        self.dds_FORT.sw.on()
+        delay(1 * ms)
+        for i in range(TF2_N_APD_CHECK):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            v_before += APD_buf[6]
+        v_before /= TF2_N_APD_CHECK
+
+        if level == 2:
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+        delay(self._tf_dwell)
+        self.dds_FORT.set_profile_ram(start=self._tf_mod_start, end=self._tf_mod_end, step=self._tf_step,
+                                      profile=7, mode=TF_RAM_MODE_CONT_RAMPUP)
+        self.dds_FORT.set_cfr1(ram_enable=1, ram_destination=RAM_DEST_ASF)
+        self.dds_FORT.set(frequency=self.f_FORT, ram_destination=RAM_DEST_ASF)
+        t_entry = now_mu()
+        for j in range(self._tf2_n_strobe):
+            at_mu(t_entry + self._tf2_strobe_off_mu[j])
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            bins[j % 16] += APD_buf[6]
+            v_window += APD_buf[6]
+        at_mu(t_entry + self._tf2_exit_at_mu)
+        self.dds_FORT.set_cfr1(ram_enable=0)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+        delay(1 * ms)
+        for i in range(TF2_N_APD_CHECK):
+            if self.which_node == 'alice':
+                self.sampler1.sample(APD_buf)
+            elif self.which_node == 'bob':
+                self.sampler0.sample(APD_buf)
+            delay(0.1 * ms)
+            v_after += APD_buf[6]
+        v_after /= TF2_N_APD_CHECK
+        v_window /= self._tf2_n_strobe
+        for b in range(16):
+            bins[b] /= self._tf2_n_strobe // 16
+    finally:
+        self.core.break_realtime()
+        delay(1 * ms)
+        self.dds_FORT.set_cfr1(ram_enable=0)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)  ### single tone (loading)
+    delay(1 * ms)
+    self.AllSPCMs_RO2 = 0  ### the trap was dark: the loader must not recycle
+    delay(1 * ms)
+
+    n_stale = 0
+    first_stale = -1
+    self.measurement = 0  # advances in end_measurement
+    try:
+        while self.measurement < self.n_measurements:
+            delay(10 * ms)
+
+            if self.advance_if_atom_in_first_shot:
+                ### as atom_loading_2_experiment: keep a measurement only once the first shot saw an atom
+                atom_confirmed = False
+                confirm_tries = 0
+                while (not atom_confirmed
+                       and confirm_tries < self.max_loading_rounds):
+                    confirm_tries += 1
+
+                    load_until_atom_smooth_FORT_recycle_tf3(self)  ### TF3
+
+                    delay(1 * ms)
+                    first_shot(self)
+
+                    if (self.AllSPCMs_RO1 / self.t_SPCM_first_shot
+                            > self.single_atom_threshold):
+                        atom_confirmed = True
+                    else:
+                        self.AllSPCMs_RO2 = 0
+                        self.core.break_realtime()
+
+                self.append_to_dataset('n_first_shot_confirm_tries', confirm_tries)
+                self.core.break_realtime()
+
+            else:
+                load_until_atom_smooth_FORT_recycle_tf3(self)  ### TF3
+
+                delay(1 * ms)
+                first_shot(self)
+
+            ### first_shot doesn't turn off the fiber AOMs
+            self.dds_AOM_A1.sw.off()
+            self.dds_AOM_A2.sw.off()
+            self.dds_AOM_A3.sw.off()
+            self.dds_AOM_A4.sw.off()
+            delay(0.1 * ms)
+            if not self.PGC_and_RO_with_on_chip_beams:
+                self.dds_AOM_A5.sw.off()
+                self.dds_AOM_A6.sw.off()
+
+            is_control = (self.measurement % self._tf_ctrl_period) == self._tf_ctrl_slot
+            if self.stabilizer_FORT.amplitudes[level] != self._tf3_a0:  ### TF3
+                n_stale += 1
+                if first_stale < 0:
+                    first_stale = self.measurement
+            ### TF3: per-row provenance at the window entry (kernel lists, recorded once per point)
+            self._tf3_row_baseline[self.measurement] = self._tf3_a0  ### TF3
+            self._tf3_row_level_amplitude[self.measurement] = self.stabilizer_FORT.amplitudes[level]  ### TF3
+            self._tf3_row_ram_version[self.measurement] = self._tf3_n_rebake  ### TF3
+
+            if level == 2:
+                ### holding entry: abrupt step, as holding_echo_DD_MWRFm11_experiment
+                self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[2])
+            delay(self._tf_dwell)
+
+            ### RAM entry: profile 7 = the modulated (or, for a control, the constant) word range, CFR1 RAM on with
+            ### the ASF destination, FTW / POW registers = f_FORT / 0; the set's IO_UPDATE applies all three and the
+            ### playback starts there
+            if is_control:
+                self.dds_FORT.set_profile_ram(start=0, end=self._tf_ctrl_end, step=self._tf_step, profile=7,
+                                              mode=TF_RAM_MODE_CONT_RAMPUP)
+            else:
+                self.dds_FORT.set_profile_ram(start=self._tf_mod_start, end=self._tf_mod_end, step=self._tf_step,
+                                              profile=7, mode=TF_RAM_MODE_CONT_RAMPUP)
+            self.dds_FORT.set_cfr1(ram_enable=1, ram_destination=RAM_DEST_ASF)
+            self.dds_FORT.set(frequency=self.f_FORT, ram_destination=RAM_DEST_ASF)
+            delay_mu(self._tf_window_mu)
+            ### RAM exit straight to the science single tone: CFR1 RAM off (buffered), then the profile 7 single tone;
+            ### one IO_UPDATE applies both (for holding this is also the abrupt holding exit)
+            self.dds_FORT.set_cfr1(ram_enable=0)
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+            if self.t_FORT_drop > 0:
+                self.dds_FORT.sw.off()
+                delay(self.t_FORT_drop)
+                self.dds_FORT.sw.on()
+
+            delay(self.t_delay_between_shots)
+            second_shot(self)
+
+            end_measurement(self)
+    finally:
+        ### leave the FORT DDS in single-tone mode, also when the loop raised
+        self.core.break_realtime()
+        delay(1 * ms)
+        self.dds_FORT.set_cfr1(ram_enable=0)
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.append_to_dataset('tf_ram_amplitude_of_point', a0)
+    self.append_to_dataset('tf_amplitude_loading_of_point', a_fb0)
+    self.append_to_dataset('tf_amplitude_science_of_point', a_fb1)
+    self.append_to_dataset('tf_amplitude_holding_of_point', a_fb2)
+    self.append_to_dataset('tf_APD_V_of_point', apd[0])
+    self.append_to_dataset('tf_APD_plus_V_of_point', apd[1])
+    self.append_to_dataset('tf_APD_minus_V_of_point', apd[2])
+    self.append_to_dataset('tf_APD_dark_V_of_point', apd[3])
+    self.append_to_dataset('tf_n_stale_rows_of_point', n_stale)
+    self.append_to_dataset('tf_first_stale_row_of_point', first_stale)
+    self.append_to_dataset('tf2_APD_before_exit_V_of_point', v_before)
+    self.append_to_dataset('tf2_APD_after_exit_V_of_point', v_after)
+    self.append_to_dataset('tf2_APD_in_window_V_of_point', v_window)
+    self.append_to_dataset('tf2_APD_bins_V_of_point', bins)
+    self.append_to_dataset('tf3_n_rebakes_of_point', self._tf3_n_rebake)  ### TF3
+    self.append_to_dataset('tf3_ram_amplitude_last_of_point', self._tf3_a0)  ### TF3
+    self.append_to_dataset('tf3_ram_checksum_of_point', chk)  ### TF3
+    self.append_to_dataset('tf3_row_baseline_of_point', self._tf3_row_baseline)  ### TF3
+    self.append_to_dataset('tf3_row_level_amplitude_of_point', self._tf3_row_level_amplitude)  ### TF3
+    self.append_to_dataset('tf3_row_ram_version_of_point', self._tf3_row_ram_version)  ### TF3
+    for k in range(min(self._tf3_n_rebake, self._tf3_rb_cap)):  ### TF3
+        self.append_to_dataset('tf3_rebake_point', self._tf3_point_index)  ### TF3
+        self.append_to_dataset('tf3_rebake_row', self._tf3_rb_row[k])  ### TF3
+        self.append_to_dataset('tf3_rebake_feedback_count', self._tf3_rb_feedback[k])  ### TF3
+        self.append_to_dataset('tf3_rebake_old_amplitude', self._tf3_rb_old[k])  ### TF3
+        self.append_to_dataset('tf3_rebake_new_amplitude', self._tf3_rb_new[k])  ### TF3
+        self.append_to_dataset('tf3_rebake_checksum', self._tf3_rb_checksum[k])  ### TF3
+
+
+@kernel
+def load_until_atom_smooth_FORT_recycle_tf3(self):
+    """
+    TF3 COPY (trap frequency v3, 2026-12-05) of load_until_atom_smooth_FORT_recycle, called only by
+    _trap_frequency_RAM_AM_3_kernel: identical except the ### TF3 lines, which re-record the FORT DDS RAM table right
+    after the loader's feedback re-run whenever that re-run moved stabilizer_FORT.amplitudes[self._tf_level] away from
+    the baseline the RAM holds (self._tf3_a0), with the point's RAM-load sequence. No atom is held there (this attempt
+    found none in max_tries checks) and the stabilizer has left the FORT RF switched off; the re-record leaves the FORT
+    as the feedback left it (single tone at the loading amplitude, RF off) and the loader's next lines switch it on.
+    The original description follows.
+
+    Based on load_MOT_and_FORT_until_atom_recycle but lowering FORT smoothly to Science set point instead of step function.
+
+    Before attempting to load MOT and FORT, it checks if there is already an atom in the FORT. If not, then it turns on the MOT and FORT
+    light at the same time and monitor SPCM0. Turn off the MOT as soon as an atom is trapped.
+
+    Turns ON the following at the beginning:
+        FORT AOM
+        Cooling DP
+        All fiber AOMs
+        MOT RP
+
+    Leaves the following OFF at the end:
+        Cooling DP
+        MOT RP
+
+    :param self: the experiment instance
+    :return:
+    """
+
+    ### First check if there is already an atom in the FORT based on RO2
+    ### This will miss the first measurement of each iteration (except the first iteration)
+    ### and results in the first RO1 to be less than threshold. But it is OK.
+    delay(100 * us)
+    if self.AllSPCMs_RO2/self.t_SPCM_second_shot > self.single_atom_threshold:
+        atom_loaded = True
+
+        # ### Lower the FORT to science setpoint
+        # if self.which_node == 'alice':
+        #     # self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+        # elif self.which_node == 'bob':
+        #     self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude * self.p_FORT_RO)
+
+        ###########  PGC on the trapped atom  #############
+        if self.do_PGC_after_loading:
+            ### Set the coils to PGC setting
+            self.zotino0.set_dac(
+                [self.AZ_bottom_volts_PGC, -self.AZ_bottom_volts_PGC, self.AX_volts_PGC, self.AY_volts_PGC],
+                channels=self.coil_channels)
+            delay(1 * ms)
+            ### set the cooling DP AOM to the PGC settings
+            self.dds_cooling_DP.set(frequency=self.f_cooling_DP_PGC, amplitude=self.ampl_cooling_DP_PGC)
+
+            self.dds_AOM_A1.sw.on()
+            self.dds_AOM_A2.sw.on()
+            self.dds_AOM_A3.sw.on()
+            self.dds_AOM_A4.sw.on()
+            delay(0.1 * ms)
+            if self.PGC_and_RO_with_on_chip_beams:
+                self.dds_AOM_A5.sw.off()
+                self.dds_AOM_A6.sw.off()
+
+            self.dds_cooling_DP.sw.on()  ### turn on cooling
+            self.ttl_repump_switch.off()  ### turn on MOT RP
+            delay(self.t_PGC_after_loading)  ### this is the PGC time
+            self.dds_cooling_DP.sw.off()  ### turn off cooling
+            self.ttl_repump_switch.on()  ### turn off MOT RP
+        ###################################################
+    else:
+        atom_loaded = False
+
+    ### load an atom if atom_loaded = False
+    if not atom_loaded:
+
+        if self.monitors_for_atom_loading:
+            measure_Magnetometer(self)
+            delay(1*ms)
+            Sampler_test(self)
+            delay(1*ms)
+            measure_GRIN1(self)
+            delay(1 * ms)
+
+        ### Set the coils to MOT loading setting
+        self.zotino0.set_dac(
+            [self.AZ_bottom_volts_MOT, self.AZ_top_volts_MOT, self.AX_volts_MOT, self.AY_volts_MOT],
+            channels=self.coil_channels)
+
+        ### set the cooling DP AOM to the MOT settings
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(1 * ms)
+
+        self.dds_cooling_DP.sw.on()  ### turn on cooling
+        self.ttl_repump_switch.off()  ### turn on MOT RP
+        delay(0.1 * ms)
+
+        self.dds_AOM_A1.sw.on()
+        self.dds_AOM_A2.sw.on()
+        self.dds_AOM_A3.sw.on()
+        self.dds_AOM_A4.sw.on()
+        self.dds_AOM_A5.sw.on()
+        self.dds_AOM_A6.sw.on()
+        delay(0.1 * ms)
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)
+        self.dds_FORT.sw.on()
+
+        delay(1 * ms)
+        self.zotino0.set_dac([3.5], self.UV_trig_channel)
+
+        max_tries = 100  ### Maximum number of attempts before running the feedback
+        atom_check_time = self.t_atom_check_time
+        try_n = 0
+        t_before_atom = now_mu() ### is used to calculate the loading time of atoms by atom_loading_time = t_after_atom - t_before_atom
+        t_after_atom = now_mu()
+        time_without_atom = 0.0
+
+        AllSPCMs_atom_check_loaded = 0  ### for initilization
+        AllSPCMs_atom_check_not_loaded = 0
+
+        shim_tune_runs = 0
+
+        while True:
+            while not atom_loaded and try_n < max_tries:
+                delay(100 * us)  ### Needs a delay of about 100us or maybe less
+                with parallel:
+                    self.ttl_SPCM0_counter.gate_rising(atom_check_time)
+                    self.ttl_SPCM1_counter.gate_rising(atom_check_time)
+                    self.ttl_SPCM0_OtherNode_counter.gate_rising(atom_check_time)
+                    self.ttl_SPCM1_OtherNode_counter.gate_rising(atom_check_time)
+
+                AllSPCMs_atom_check = int(self.ttl_SPCM0_counter.fetch_count() + \
+                                          self.ttl_SPCM1_counter.fetch_count() + \
+                                          self.ttl_SPCM0_OtherNode_counter.fetch_count() + \
+                                          self.ttl_SPCM1_OtherNode_counter.fetch_count())
+
+                try_n += 1
+
+                ### To save only one photon counts of unloaded case for each loaded atom. Otherwise, the unloaded counts
+                ### would overwhelm the dataset.
+                if try_n == 1:
+                    AllSPCMs_atom_check_not_loaded = AllSPCMs_atom_check
+
+                if AllSPCMs_atom_check / atom_check_time > self.single_atom_threshold_for_loading:
+                    delay(100 * us)  ### Needs a delay of about 100us or maybe less
+                    atom_loaded = True
+                    AllSPCMs_atom_check_loaded = AllSPCMs_atom_check
+
+
+            if atom_loaded:
+                self.set_dataset("time_without_atom", 0.0, broadcast=True) ### resetting time_without_atom when we load an atom
+                t_after_atom = now_mu()
+
+                ### just to check the histogram during atom loading to find a good single_atom_threshold_for_loading
+                self.append_to_dataset("AllSPCMs_atom_check_in_loading", AllSPCMs_atom_check_loaded)
+                self.append_to_dataset("AllSPCMs_atom_check_in_loading", AllSPCMs_atom_check_not_loaded)
+                delay(1 * ms)
+                break  ### Exit the outer loop if an atom is loaded
+
+            #### time_without_atom shows how long is passed from the previous atom loading. Calculated only when try_n > max_tries
+            delay(0.1 * ms)
+            t_no_atom = now_mu()
+            time_without_atom = self.core.mu_to_seconds(t_no_atom - t_before_atom)
+            self.set_dataset("time_without_atom", time_without_atom, broadcast=True)
+
+            ### If max_tries reached and atom loading is too bad, run shim tuning.
+            t_shim_tune_trigger = 10.0  # seconds
+            max_shim_tune_runs = 3  # prevents infinite tuning loop
+
+            if self.tune_shims_when_loading_is_bad and (time_without_atom > t_shim_tune_trigger) and (shim_tune_runs < max_shim_tune_runs):
+                self.print_async("Atom loading is bad. Tuning X and Y shims.")
+                tune_shims_for_atom_loading(self)
+                shim_tune_runs += 1
+
+                ### Shim tuning is host-heavy for the same reason; restore
+                ### before going back round the loading loop.
+                self.core.break_realtime()
+
+                ### restart the loading attempt with the (possibly) improved shims
+                try_n = 0
+                t_before_atom = now_mu()
+                delay(0.1 * ms)
+                continue
+
+            ### If max_tries reached and still no atom, run feedback
+            if self.enable_laser_feedback:
+                delay(0.1 * ms) ### necessary to avoid underflow
+
+                ### NOT a DRTIO penalty. measure_drtio_event_cost (2026-09-10)
+                ### showed master and satellite behave identically: both accept
+                ### a 1 us lead and both underflow at 0.5 us. The slack is spent
+                ### BEFORE this call -- the set_dataset RPC above and the loop's
+                ### host-side work advance wall clock while the cursor stands
+                ### still. The observed failure was 0.586 ms behind, ~500x past
+                ### that floor, so no plausible delay() would have covered it.
+                ### Nothing here is timing-critical (the loop has given up and
+                ### feedback is wall-clock work), so restore the slack instead.
+                self.core.break_realtime()
+
+                # self.zotino0.set_dac([3.5], self.Osc_trig_channel)  ### for triggering oscilloscope
+                # delay(0.1 * ms)
+                # self.zotino0.set_dac([0.0], self.Osc_trig_channel)
+
+                ### todo: set cooling_DP frequency to MOT loading in the stabilizer.
+                ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+                self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+                delay(0.1 * ms)
+                run_feedback_and_record_FORT_MM_power(self, record_power = False)
+                self.n_feedback_per_iteration += 1
+                ### TF3: the re-run may have moved the stabilized amplitude of the modulation level. No atom is held
+                ### TF3: here: this attempt found none in max_tries checks and the stabilizer left the FORT RF off.
+                ### TF3: Re-record the RAM at the new level with the point's RAM-load sequence
+                ### TF3: (_trap_frequency_RAM_AM_3_kernel), before the FORT is switched back on below.
+                if self.stabilizer_FORT.amplitudes[self._tf_level] != self._tf3_a0:  ### TF3
+                    a0 = self.stabilizer_FORT.amplitudes[self._tf_level]  ### TF3
+                    m = self._tf_m  ### TF3
+                    if a0 <= 0.0:  ### TF3
+                        raise ValueError("The stabilized FORT amplitude at the modulation level is not positive.")  ### TF3
+                    if a0 * (1.0 + m) > self.stabilizer_FORT.max_ampl:  ### TF3
+                        raise ValueError("The RAM peak amplitude a0 (1 + m) exceeds the FORT max_ampl.")  ### TF3
+                    n = self._tf_n_words  ### TF3
+                    ram_amp = self._tf3_ram_amp  ### TF3: preallocated by the host (no list allocation inside this loop)
+                    for i in range(n):  ### TF3
+                        ram_amp[i] = a0 * (1.0 + m * self._tf_table[i])  ### TF3
+                    ram_words = self._tf3_ram_words  ### TF3
+                    self.dds_FORT.amplitude_to_ram(ram_amp, ram_words)  ### TF3
+                    chk = int64(0)  ### TF3
+                    for i in range(n):  ### TF3
+                        chk += int64(i + 1) * (int64((ram_words[i] >> 16) & 0xffff) * 65536  ### TF3
+                                               + int64(ram_words[i] & 0xffff))  ### TF3
+                    self.core.break_realtime()  ### TF3
+                    delay(1 * ms)  ### TF3
+                    self.dds_FORT.sw.off()  ### TF3
+                    self.dds_FORT.set_cfr1(ram_enable=0)  ### TF3
+                    self.dds_FORT.set_profile_ram(start=0, end=n - 1, step=self._tf_step, profile=7,  ### TF3
+                                                  mode=TF_RAM_MODE_CONT_RAMPUP)  ### TF3
+                    self.dds_FORT.cpld.io_update.pulse_mu(8)  ### TF3
+                    self.dds_FORT.write_ram(ram_words)  ### TF3
+                    self.core.break_realtime()  ### TF3: write_ram leaves <= 67 us of slack
+                    delay(1 * ms)  ### TF3
+                    ### TF3: single tone at the loading amplitude, RF still off: the state the feedback left
+                    self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)  ### TF3
+                    ### TF3: provenance in kernel lists (the kernel records them once per point)
+                    k = self._tf3_n_rebake  ### TF3
+                    if k < self._tf3_rb_cap:  ### TF3
+                        self._tf3_rb_row[k] = self.measurement  ### TF3
+                        self._tf3_rb_feedback[k] = self.n_feedback_per_iteration  ### TF3
+                        self._tf3_rb_old[k] = self._tf3_a0  ### TF3
+                        self._tf3_rb_new[k] = a0  ### TF3
+                        self._tf3_rb_checksum[k] = chk  ### TF3
+                    self._tf3_a0 = a0  ### TF3: the RAM now holds a0 (1 + m s_k)
+                    self._tf3_n_rebake = k + 1  ### TF3
+                # bug -- microwave dds and FORT are off after AOM feedback; not clear why yet. for now, just turn them back on
+                self.dds_microwaves.sw.on()
+                self.dds_FORT.sw.on()
+                delay(0.1 * ms)
+
+                try_n = 0
+
+        ### The loading loop above drains a few us of slack per iteration:
+        ### host RPCs advance wall clock while the timeline cursor does not
+        ### (set_dataset(broadcast) measured at ~4 us through this master,
+        ### plus print_async and the per-try CPU work), and nothing in the
+        ### loop ever restores it. After a few hundred tries the deficit
+        ### reaches milliseconds and the first RTIO event after the loop --
+        ### this Zotino write, channel 33 -- is submitted in the past.
+        ### Seen at -0.51 ms and -3.58 ms. The loop has just ended and
+        ### nothing here is timing-critical, so restore the slack.
+        self.core.break_realtime()
+
+        self.zotino0.set_dac([0.0], self.UV_trig_channel)
+        delay(100*us)
+
+        ### Set the coils to PGC setting even when we don't want PGC. Effectively, this is turning off coils.
+        self.zotino0.set_dac(
+            [self.AZ_bottom_volts_PGC, -self.AZ_bottom_volts_PGC, self.AX_volts_PGC, self.AY_volts_PGC],
+            channels=self.coil_channels)
+        delay(1 * ms)
+
+        self.ttl_repump_switch.on()  ### turn off MOT RP
+        self.dds_cooling_DP.sw.off()  ### turn off cooling
+
+        delay(1 * ms)
+        delay(self.t_MOT_dissipation)  # should wait several ms for the MOT to dissipate
+
+        ### Lower the FORT to science setpoint
+        FORT_ramp1_smoothstep(self, direction="down")
+        # if self.which_node == 'alice':
+        #     # self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+        #     FORT_ramp1_smoothstep(self, direction="down")
+        # elif self.which_node == 'bob':
+        #     # self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude * self.p_FORT_RO)
+        #     FORT_ramp1_smoothstep(self, direction="down")
+
+        ###########  PGC on the trapped atom  #############
+        if self.do_PGC_after_loading:
+            ### set the cooling DP AOM to the PGC settings
+            self.dds_cooling_DP.set(frequency=self.f_cooling_DP_PGC, amplitude=self.ampl_cooling_DP_PGC)
+            self.ttl_repump_switch.off()  ### turn on MOT RP
+            self.dds_cooling_DP.sw.on()  ### turn on cooling
+            # delay(10 * us)
+            if self.PGC_and_RO_with_on_chip_beams:
+                self.dds_AOM_A5.sw.off()
+                self.dds_AOM_A6.sw.off()
+            delay(self.t_PGC_after_loading)  ### this is the PGC time
+            self.ttl_repump_switch.on()  ### turn off MOT RP
+            self.dds_cooling_DP.sw.off()  ### turn off cooling
+        ###################################################
+
+        ### I don't know what this SPCM0_FORT_science is used for. Set to 0 for now:
+        self.SPCM0_FORT_science = 0
+        # t_gate_end = self.ttl_SPCM0.gate_rising(self.t_SPCM_first_shot)
+        # self.SPCM0_FORT_science = self.ttl_SPCM0.count(t_gate_end)
+
+        ### saving the atom loading time for each loaded atom.
+        self.atom_loading_time = self.core.mu_to_seconds(t_after_atom - t_before_atom)
+        self.append_to_dataset("Atom_loading_time", self.atom_loading_time)
+        delay(1 * ms)
+        self.append_to_dataset("atom_loading_wall_clock", now_mu()) ### just to plot Atom_loading_time vs actual time in analysis
+        self.n_atom_loaded_per_iteration += 1
+        delay(10 * ms)
+
+
+###############################################################################
+### PGC3: Node2 cooling optimization, stage 1 (n2opt), 2026-12-06. 2D, weak-z and 3D PGC, each optimized on its own.
+### Per row, the post-loading PGC runs one arm of a stage JSON (written by the n2opt driver at an empty schedule): the
+### cooling-DP frequency and amplitude, the A1-A6 relative powers through calibrated per-point factor tables at the live
+### feedback amplitudes, the z (A5/A6) and in-plane (A1-A4) RF switches and the PGC duration; all restored right after
+### the PGC light-off. Endpoints (a) right after the PGC and (b) after the unchanged first readout; release-recapture
+### rows, zero-release controls and background cells in seeded random blocks; every trial kept (no confirm loop).
+### Upgrade note documentation/upgrade_notes/pgc3_cooling_optimization.md; plan C:/Users/QC/Documents/reports/
+### 20261205_node2_cooling_optimization_plan/PLAN_v3_draft.md. The _pgc3_* pure functions and the shared PGC3_*
+### constants are the n2opt spec's shared reference, verbatim (the driver and the analysis execute them from this file).
+### Self-contained apart from the shared routines it calls (first_shot, second_shot, end_measurement, the feedback) and
+### the deployed PGC2 constant it references.
+###############################################################################
+import hashlib  ### PGC3: the shared pure functions below use json and hashlib as module globals
+import json  ### PGC3
+PGC3_SCHEMA = "pgc3_stage_v1"
+PGC3_NODE = "Node2"
+PGC3_POINT_STRIDE = 100000
+PGC3_MAX_POINT = 1000000
+PGC3_TABLE_N = 31
+PGC3_TABLE_CENTRE = 15
+PGC3_TABLE_STEP = 0.01
+PGC3_MARGIN_STEPS = 8
+PGC3_F_DP_MIN_HZ = 114.0e6
+PGC3_F_DP_MAX_HZ = 150.0e6
+PGC3_DP_CAP_FRACTION = 0.95
+PGC3_T_MIN_S = 0.5e-3
+PGC3_T_MAX_S = 4.0e-3
+PGC3_CAP_FRACTION = 0.9
+PGC3_MAX_ARMS = 64
+PGC3_MAX_CONDS = 96
+PGC3_MAX_REPLICATES = 50
+PGC3_BEAMS = ("A1", "A2", "A3", "A4", "A5", "A6")
+PGC3_ENDPOINTS = ("a", "b")
+PGC3_BRANCHES = ("fresh", "reused")
+PGC3_CLASSES = ("ref", "zsent", "2D", "weakz", "3D", "zshared", "t", "diag")
+PGC3_ALLOWED_RELEASE_US = (3.0, 4.0, 6.0, 8.5, 11.0, 14.0, 18.0, 23.0, 32.5, 50.0)
+PGC3_BACKGROUND_US = 1000.0
+PGC3_ROWS_PER_POINT_ALLOWED = (56, 112)
+PGC3_CODE_VERSION = "20261206_pgc3_n2opt_v1"
+PGC3_STAGE_PATH = "C:/Users/QC/Documents/reports/20261205_node2_cooling_optimization/stage/PGC3_STAGE.json"
+### PGC3 timing (mu, 1 ns): every row's PGC light-off - light-on = the row's T (pgc3_light_of_row[14]); b_ro1_end is the
+### hardware value (PGC2 RID 42768: 11342536 = 1032536 + 10310000, a 10,000,000 mu gate; the emulator floors 0.01 / 1e-9
+### and reads 1 mu less); fresh_fort_step_to_pgc_light_on from the FORT step write's first RTIO event (aligned to 8 mu)
+PGC3_TIMING_MU = {"a_release_start_minus_pgc_off": 33792, "a_a1a4_off_minus_pgc_off": 23792,
+                  "b_release_start_minus_ro1_end": 20000, "b_ro1_light_on_minus_pgc_off": 1036304,
+                  "b_ro1_end_minus_pgc_off": 11346304, "deployed_t_mu": 1000000, "fresh_fort_step_to_pgc_light_on": 15048,
+                  "restore_group": 13792, "apply_shift_before_light_on": 2512, "shift_after_light_off": 3768}
+PGC3_ROW_DATASETS = ("pgc3_cond_of_row", "pgc3_ctrl_of_row", "bt_release_mu_of_row", "bt_release_start_mu_of_row",
+                     "bt_loads_of_row", "bt_level_amplitude_of_row", "pgc3_pgc_on_mu_of_row", "pgc3_pgc_off_mu_of_row",
+                     "pgc3_ro1_end_mu_of_row", "pgc3_flag_of_row", "pgc3_timeouts_of_row", "pgc3_light_of_row")
+PGC3_POINT_DATASETS_KERNEL = ("bt_amplitude_loading_of_point", "bt_amplitude_science_of_point",
+                              "bt_amplitude_holding_of_point", "bt_APD_level_V_of_point", "bt_APD_dark_V_of_point",
+                              "pgc3_live_amp_of_point", "pgc3_monitor_of_point")
+PGC3_POINT_DATASETS_HOST = ("pgc3_point_of_point", "pgc3_a0_of_point", "pgc3_fcentre_of_point")
+PGC3_FORBIDDEN_OVERRIDE_PREFIXES = PGC2_FORBIDDEN_OVERRIDE_PREFIXES
+
+
+def _pgc3_canonical(obj):
+    """Canonical JSON text (sorted keys, no spaces, ASCII) used for the design sha256."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+
+
+def _pgc3_design_sha256(stage):
+    """sha256 (hex) of the canonical design section: equal designs give equal schedules."""
+    return hashlib.sha256(_pgc3_canonical(stage["design"]).encode("ascii")).hexdigest()
+
+
+def _pgc3_point_split(point):
+    """Point index P (dummy_variable) -> (stage_code, local point p). Refuses non-integers and out-of-range values."""
+    x = float(point)
+    if not (math.isfinite(x) and x == int(x) and 0 <= x < PGC3_MAX_POINT):
+        raise ValueError("PGC3 point index must be an integer 0 <= P < %d, got %r" % (PGC3_MAX_POINT, point))
+    code, local = divmod(int(x), PGC3_POINT_STRIDE)
+    return code, local
+
+
+def _pgc3_parse_stage(text, ref=None):
+    """Parse and validate a stage JSON text. ref (the host passes it; the driver passes the stored-derived values):
+    {"f_dp_hz": f_cooling_DP_PGC, "a_dp": ampl_cooling_DP_PGC, "a_dp_mot": ampl_cooling_DP_MOT,
+     "t_ref_s": t_PGC_after_loading, "max_ampl": [6 floats, A1..A6]}; with ref None the ref-dependent checks are skipped
+    (offline schema check). Returns the stage dict; raises ValueError listing every problem (never repairs)."""
+    try:
+        stage = json.loads(text)
+    except ValueError as error:
+        raise ValueError("PGC3 stage JSON does not parse: %s" % error)
+    p = []
+
+    def need(cond, msg):
+        if not cond:
+            p.append(msg)
+        return bool(cond)
+
+    def is_num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    if not need(isinstance(stage, dict), "top level is not an object"):
+        raise ValueError("PGC3 stage refused: " + "; ".join(p))
+    need(stage.get("schema") == PGC3_SCHEMA, "schema %r != %r" % (stage.get("schema"), PGC3_SCHEMA))
+    need(stage.get("node") == PGC3_NODE, "node %r != %r" % (stage.get("node"), PGC3_NODE))
+    need(isinstance(stage.get("stage_id"), str) and stage.get("stage_id"), "stage_id missing")
+    need(is_int(stage.get("stage_code")) and 1 <= stage.get("stage_code", 0) <= 9, "stage_code must be an int 1..9")
+    need(is_int(stage.get("revision")) and stage.get("revision", -1) >= 0, "revision must be an int >= 0")
+    d = stage.get("design")
+    cal = stage.get("calibration")
+    if not need(isinstance(d, dict), "design missing") or not need(isinstance(cal, dict), "calibration missing"):
+        raise ValueError("PGC3 stage refused: " + "; ".join(p))
+    need(d.get("rows_per_point") in PGC3_ROWS_PER_POINT_ALLOWED, "rows_per_point must be one of %s" %
+         (PGC3_ROWS_PER_POINT_ALLOWED,))
+    need(is_int(d.get("seed")) and 0 <= d.get("seed", -1) < 2 ** 31, "seed must be an int 0 <= seed < 2**31")
+    need(is_int(d.get("n_blocks_planned")) and d.get("n_blocks_planned", 0) >= 1, "n_blocks_planned must be an int >= 1")
+    sets = cal.get("curve_sets")
+    need(isinstance(sets, dict), "calibration.curve_sets missing")
+    sets = sets if isinstance(sets, dict) else {}
+    if ref is not None:
+        ma = cal.get("max_ampl")
+        need(isinstance(ma, list) and len(ma) == 6 and all(is_num(v) for v in ma) and
+             all(abs(float(u) - float(v)) <= 1e-9 for u, v in zip(ma, ref["max_ampl"])),
+             "calibration.max_ampl %r != the live channels' max_ampl %r" % (ma, list(ref["max_ampl"])))
+    for sid, cs in sets.items():
+        beams = cs.get("beams") if isinstance(cs, dict) else None
+        if not need(isinstance(beams, dict), "curve set %s has no beams" % sid):
+            continue
+        for b, c in beams.items():
+            if not need(b in PGC3_BEAMS and isinstance(c, dict), "curve set %s: bad beam entry %r" % (sid, b)):
+                continue
+            a, g = c.get("a"), c.get("g")
+            ok = (isinstance(a, list) and isinstance(g, list) and len(a) == len(g) and len(a) >= 4 and
+                  all(is_num(v) for v in a + g))
+            if need(ok, "curve %s/%s: a and g must be equal-length numeric lists (>= 4 points)" % (sid, b)):
+                need(all(y > x for x, y in zip(a, a[1:])) and float(a[0]) > 0.0,
+                     "curve %s/%s: a must be positive and strictly increasing" % (sid, b))
+                need(all(y > x for x, y in zip(g, g[1:])) and float(g[0]) > 0.0,
+                     "curve %s/%s: g must be positive and strictly increasing" % (sid, b))
+    rds = d.get("release_designs")
+    need(isinstance(rds, dict) and rds, "release_designs missing")
+    rds = rds if isinstance(rds, dict) else {}
+    for rid, rd in rds.items():
+        if not need(isinstance(rd, dict), "release design %s is not an object" % rid):
+            continue
+        rel, wts, nz = rd.get("release_us"), rd.get("release_weight"), rd.get("zero_per_replicate")
+        need(isinstance(rel, list) and rel and all(is_num(t) and float(t) in PGC3_ALLOWED_RELEASE_US for t in rel) and
+             len(set(float(t) for t in rel)) == len(rel),
+             "release design %s: release_us must be distinct values of %s" % (rid, PGC3_ALLOWED_RELEASE_US))
+        need(isinstance(wts, list) and isinstance(rel, list) and len(wts) == len(rel) and
+             all(is_int(w) and 1 <= w <= 100 for w in wts), "release design %s: release_weight ints 1..100" % rid)
+        need(is_int(nz) and 1 <= nz <= 100, "release design %s: zero_per_replicate int 1..100" % rid)
+    bg = d.get("background")
+    need(isinstance(bg, dict) and bg.get("window_us") == PGC3_BACKGROUND_US and is_int(bg.get("per_block")) and
+         bg.get("per_block", -1) >= 0, "background must be {window_us: %.1f, per_block: int >= 0}" % PGC3_BACKGROUND_US)
+    arms = d.get("arms")
+    conds = d.get("conditions")
+    need(isinstance(arms, list) and 1 <= len(arms) <= PGC3_MAX_ARMS, "arms: 1..%d entries" % PGC3_MAX_ARMS)
+    need(isinstance(conds, list) and 1 <= len(conds) <= PGC3_MAX_CONDS, "conditions: 1..%d entries" % PGC3_MAX_CONDS)
+    arms = arms if isinstance(arms, list) else []
+    conds = conds if isinstance(conds, list) else []
+    ids = [a.get("id") if isinstance(a, dict) else None for a in arms]
+    need(all(isinstance(i, str) and i for i in ids) and len(set(ids)) == len(ids), "arm ids must be distinct strings")
+    for a in arms:
+        if not isinstance(a, dict):
+            p.append("an arm is not an object")
+            continue
+        aid = a.get("id")
+        need(a.get("class") in PGC3_CLASSES, "arm %s: class %r not in %s" % (aid, a.get("class"), PGC3_CLASSES))
+        need(isinstance(a.get("inplane"), bool) and isinstance(a.get("z"), bool), "arm %s: inplane / z must be bools" % aid)
+        dp = a.get("dp") if isinstance(a.get("dp"), dict) else {}
+        if dp.get("mode") == "explicit":
+            f = dp.get("f_hz")
+            amp = dp.get("ampl") if isinstance(dp.get("ampl"), dict) else {}
+            need(is_num(f) and PGC3_F_DP_MIN_HZ <= float(f) <= PGC3_F_DP_MAX_HZ,
+                 "arm %s: f_hz %r outside [%.0f, %.0f]" % (aid, f, PGC3_F_DP_MIN_HZ, PGC3_F_DP_MAX_HZ))
+            for brn in PGC3_BRANCHES:
+                v = amp.get(brn)
+                if need(is_num(v) and float(v) > 0.0, "arm %s: dp ampl %s missing or <= 0" % (aid, brn)) and ref is not None:
+                    need(float(v) <= PGC3_DP_CAP_FRACTION * float(ref["a_dp_mot"]) + 1e-12,
+                         "arm %s: dp ampl %s %.5f > %.2f x ampl_cooling_DP_MOT %.5f (P3 not approved)" %
+                         (aid, brn, float(v), PGC3_DP_CAP_FRACTION, float(ref["a_dp_mot"])))
+        else:
+            need(dp.get("mode") == "deployed", "arm %s: dp.mode must be 'deployed' or 'explicit'" % aid)
+        tp = a.get("t_pgc") if isinstance(a.get("t_pgc"), dict) else {}
+        if tp.get("mode") == "explicit":
+            need(is_num(tp.get("s")) and PGC3_T_MIN_S - 1e-12 <= float(tp.get("s")) <= PGC3_T_MAX_S + 1e-12,
+                 "arm %s: t_pgc.s %r outside [%.4f, %.4f] s" % (aid, tp.get("s"), PGC3_T_MIN_S, PGC3_T_MAX_S))
+        else:
+            need(tp.get("mode") == "deployed", "arm %s: t_pgc.mode must be 'deployed' or 'explicit'" % aid)
+        rho = a.get("rho") if isinstance(a.get("rho"), dict) else {}
+        rho_ok = all(isinstance(rho.get(brn), list) and len(rho.get(brn)) == 6 and
+                     all(is_num(v) and float(v) > 0.0 for v in rho.get(brn)) for brn in PGC3_BRANCHES)
+        if not need(rho_ok, "arm %s: rho.fresh / rho.reused must be 6 positive numbers each" % aid):
+            continue
+        for brn in PGC3_BRANCHES:
+            r = [float(v) for v in rho[brn]]
+            if not a.get("z"):
+                need(r[4] == 1.0 and r[5] == 1.0, "arm %s: z off needs rho A5 = A6 = 1.0 exactly (%s)" % (aid, brn))
+            if not a.get("inplane"):
+                need(r[:4] == [1.0] * 4, "arm %s: in-plane off needs rho A1-A4 = 1.0 exactly (%s)" % (aid, brn))
+            for b in range(6):
+                if r[b] != 1.0:
+                    cs = sets.get(a.get("curve_set")) if isinstance(a.get("curve_set"), str) else None
+                    beams = cs.get("beams") if isinstance(cs, dict) else None
+                    need(isinstance(beams, dict) and PGC3_BEAMS[b] in beams,
+                         "arm %s: rho %s %s = %.4f needs curve set %r with a curve for %s" %
+                         (aid, brn, PGC3_BEAMS[b], r[b], a.get("curve_set"), PGC3_BEAMS[b]))
+        if a.get("class") == "ref":
+            need(dp.get("mode") == "deployed" and tp.get("mode") == "deployed" and a.get("inplane") is True and
+                 a.get("z") is False and all(float(v) == 1.0 for brn in PGC3_BRANCHES for v in rho[brn]),
+                 "arm %s: a 'ref' arm must be the deployed recipe exactly (deployed DP and T, rho 1, z off, in-plane on)" % aid)
+    cids = [c.get("id") if isinstance(c, dict) else None for c in conds]
+    need(all(isinstance(i, str) and i for i in cids) and len(set(cids)) == len(cids), "condition ids must be distinct strings")
+    used = set()
+    ref_used = False
+    for c in conds:
+        if not isinstance(c, dict):
+            p.append("a condition is not an object")
+            continue
+        need(c.get("arm") in ids, "condition %s: unknown arm %r" % (c.get("id"), c.get("arm")))
+        need(c.get("endpoint") in PGC3_ENDPOINTS, "condition %s: endpoint %r not in %s" % (c.get("id"), c.get("endpoint"),
+                                                                                            PGC3_ENDPOINTS))
+        need(c.get("release_design") in rds, "condition %s: unknown release design %r" % (c.get("id"),
+                                                                                           c.get("release_design")))
+        need(is_int(c.get("replicates_per_block")) and 1 <= c.get("replicates_per_block", 0) <= PGC3_MAX_REPLICATES,
+             "condition %s: replicates_per_block int 1..%d" % (c.get("id"), PGC3_MAX_REPLICATES))
+        used.add(c.get("arm"))
+        if c.get("arm") in ids and arms[ids.index(c.get("arm"))].get("class") == "ref":
+            ref_used = True
+    need(set(ids) <= used, "every arm must be used by a condition; unused %s" % sorted(set(ids) - used))
+    need(ref_used, "no condition uses a 'ref' arm (every stage interleaves the deployed reference)")
+    if p:
+        raise ValueError("PGC3 stage refused (never repaired): " + "; ".join(p))
+    return stage
+
+
+def _pgc3_block_rows(design, block):
+    """The rows (cond index, ctrl, window_us) of block `block`, in their seeded random order. ctrl: 0 release, 1 zero-release
+    control (FORT on through a window of the condition's release grid), 2 background cell (FORT off 1000 us)."""
+    conds = design["conditions"]
+    rds = design["release_designs"]
+    nc = len(conds)
+    rows = []
+    for c, cd in enumerate(conds):
+        rd = rds[cd["release_design"]]
+        rel = [float(t) for t in rd["release_us"]]
+        wts = [int(w) for w in rd["release_weight"]]
+        nz = int(rd["zero_per_replicate"])
+        n_rel = len(rel)
+        for r in range(int(cd["replicates_per_block"])):
+            for t, w in zip(rel, wts):
+                for _ in range(w):
+                    rows.append((c, 0, t))
+            for k in range(nz):
+                rows.append((c, 1, rel[(int(block) + c + r * nz + k) % n_rel]))
+    for j in range(int(design["background"]["per_block"])):
+        rows.append(((int(block) + j) % nc, 2, float(design["background"]["window_us"])))
+    rng = np.random.RandomState((int(design["seed"]) + int(block)) % 4294967296)
+    order = rng.permutation(len(rows))
+    return [rows[int(i)] for i in order]
+
+
+def _pgc3_block_size(design):
+    """Rows per block (the same for every block)."""
+    n = int(design["background"]["per_block"])
+    for cd in design["conditions"]:
+        rd = design["release_designs"][cd["release_design"]]
+        n += int(cd["replicates_per_block"]) * (sum(int(w) for w in rd["release_weight"]) + int(rd["zero_per_replicate"]))
+    return n
+
+
+def _pgc3_schedule(design, point_local):
+    """Rows of local point p: rows [p R, (p + 1) R) of the concatenation of blocks 0, 1, 2, ... (R = rows_per_point).
+    Returns (cond, ctrl, window_us, block) lists of length R."""
+    R = int(design["rows_per_point"])
+    B = _pgc3_block_size(design)
+    r0 = int(point_local) * R
+    cache = {}
+    out_c, out_t, out_w, out_b = [], [], [], []
+    for r in range(r0, r0 + R):
+        b, i = divmod(r, B)
+        if b not in cache:
+            cache[b] = _pgc3_block_rows(design, b)
+        c, t, w = cache[b][i]
+        out_c.append(int(c))
+        out_t.append(int(t))
+        out_w.append(float(w))
+        out_b.append(int(b))
+    return out_c, out_t, out_w, out_b
+
+
+def _pgc3_arm_tables(stage, ref, ref_period):
+    """Per-arm kernel lists from a validated stage and the deployed values (ref as in _pgc3_parse_stage):
+    dp_f [NA] (Hz), dp_a [2 NA] (index br * NA + arm), z [NA] (0/1), ip [NA] (0/1), t_mu [NA] (int), cond_arm [NC],
+    cond_ep [NC] (0 a, 1 b), t_ref_mu. The deployed DP / T values are the attributes themselves (byte-identical O)."""
+    arms = stage["design"]["arms"]
+    conds = stage["design"]["conditions"]
+    na = len(arms)
+    dp_f, dp_a, z, ip, t_mu = [], [0.0] * (2 * na), [], [], []
+    t_ref_mu = int(round(float(ref["t_ref_s"]) / float(ref_period)))
+    for k, a in enumerate(arms):
+        if a["dp"]["mode"] == "deployed":
+            dp_f.append(float(ref["f_dp_hz"]))
+            dp_a[k] = float(ref["a_dp"])
+            dp_a[na + k] = float(ref["a_dp"])
+        else:
+            dp_f.append(float(a["dp"]["f_hz"]))
+            dp_a[k] = float(a["dp"]["ampl"]["fresh"])
+            dp_a[na + k] = float(a["dp"]["ampl"]["reused"])
+        z.append(1 if a["z"] else 0)
+        ip.append(1 if a["inplane"] else 0)
+        t_mu.append(t_ref_mu if a["t_pgc"]["mode"] == "deployed" else int(round(float(a["t_pgc"]["s"]) / float(ref_period))))
+    idx = {a["id"]: k for k, a in enumerate(arms)}
+    return {"dp_f": dp_f, "dp_a": dp_a, "z": z, "ip": ip, "t_mu": t_mu, "t_ref_mu": t_ref_mu,
+            "cond_arm": [idx[c["arm"]] for c in conds],
+            "cond_ep": [PGC3_ENDPOINTS.index(c["endpoint"]) for c in conds]}
+
+
+def _pgc3_factor_tables(stage, a0, max_ampl):
+    """Per-point factor tables at the host-known live amplitudes a0 (A1..A6). Returns (mode, tab, centre, problems):
+    mode [2 NA 6] (0 identity = the live amplitude exactly, 1 table), tab [2 NA 6 31] (factor = target / live at
+    live = a0 (1 + 0.01 (j - 15)); -1.0 = invalid: live or target outside the curve, or target > 0.9 max_ampl),
+    centre [2 NA 6] (the j = 15 factor, 1.0 for identity), problems (non-empty = the host refuses the point: an entry
+    within +-8 % of a0 is invalid). Index m = (br * NA + arm) * 6 + beam; table entry m * 31 + j."""
+    arms = stage["design"]["arms"]
+    sets = stage["calibration"]["curve_sets"]
+    na = len(arms)
+    n = PGC3_TABLE_N
+    mode = [0] * (2 * na * 6)
+    tab = [1.0] * (2 * na * 6 * n)
+    centre = [1.0] * (2 * na * 6)
+    problems = []
+    jj = np.arange(n, dtype=float)
+    for b in range(6):
+        if not (math.isfinite(float(a0[b])) and float(a0[b]) > 0.0):
+            problems.append("live amplitude %s = %r is not positive" % (PGC3_BEAMS[b], a0[b]))
+    if problems:
+        return mode, tab, centre, problems
+    for br, brn in enumerate(PGC3_BRANCHES):
+        for k, a in enumerate(arms):
+            for b in range(6):
+                rho = float(a["rho"][brn][b])
+                m = (br * na + k) * 6 + b
+                if rho == 1.0:
+                    continue
+                c = sets[a["curve_set"]]["beams"][PGC3_BEAMS[b]]
+                ca = np.asarray(c["a"], dtype=float)
+                cg = np.asarray(c["g"], dtype=float)
+                cap = PGC3_CAP_FRACTION * float(max_ampl[b])
+                live = float(a0[b]) * (1.0 + PGC3_TABLE_STEP * (jj - PGC3_TABLE_CENTRE))
+                y = rho * np.interp(live, ca, cg)
+                at = np.interp(y, cg, ca)
+                ok = (live >= ca[0]) & (live <= ca[-1]) & (y >= cg[0]) & (y <= cg[-1]) & (at > 0.0) & (at <= cap)
+                f = np.where(ok, at / live, -1.0)
+                mode[m] = 1
+                tab[m * n:(m + 1) * n] = [float(v) for v in f]
+                centre[m] = float(f[PGC3_TABLE_CENTRE])
+                lo, hi = PGC3_TABLE_CENTRE - PGC3_MARGIN_STEPS, PGC3_TABLE_CENTRE + PGC3_MARGIN_STEPS
+                if not bool(np.all(ok[lo:hi + 1])):
+                    problems.append("arm %s %s %s rho %.4f: outside the calibrated envelope or above 0.9 max_ampl for a "
+                                    "live amplitude within +-%d %% of %.5f (never clamped)" %
+                                    (a["id"], brn, PGC3_BEAMS[b], rho, PGC3_MARGIN_STEPS, float(a0[b])))
+    return mode, tab, centre, problems
+
+
+def _pgc3_row_factor(mode, tab, a0, m, live, beam):
+    """Python replica of the kernel's per-row lookup (one beam): returns (amplitude, valid). The kernel helper
+    _pgc3_row_light must compute exactly this (same formula, same order of operations)."""
+    if mode[m] == 0:
+        return live, True
+    u = (live / a0[beam] - 1.0) * 100.0 + 15.0
+    if u < 0.0 or u > 30.0:
+        return live, False
+    k = int(u)
+    if k > 29:
+        k = 29
+    f0 = tab[m * 31 + k]
+    f1 = tab[m * 31 + k + 1]
+    if f0 < 0.0 or f1 < 0.0:
+        return live, False
+    return live * (f0 + (u - k) * (f1 - f0)), True
+
+
+def _pgc3_rho_of(curve, a_applied, a_live):
+    """Achieved relative power of one beam (quasi-static, at the curve's DP setting): g(applied) / g(live)."""
+    ca = np.asarray(curve["a"], dtype=float)
+    cg = np.asarray(curve["g"], dtype=float)
+    return float(np.interp(float(a_applied), ca, cg) / np.interp(float(a_live), ca, cg))
+
+
+def science_PGC3_cooling_experiment(self):
+    """
+    Host entry point (no @kernel): Node2 cooling optimization, stage 1 (n2opt), PGC3. Scan dummy_variable over the point
+    indices P = stage_code x 100000 + local point (scan variable 1; n_measurements = the stage JSON's rows_per_point).
+    The stage JSON at PGC3_STAGE_PATH (written by the n2opt driver while the schedule is empty) defines the arms, the
+    conditions, the release designs and the calibration; it is read once per run.
+    """
+    _pgc3_host(self)
+
+
+def _pgc3_host(self):
+    """Host part (no new ExperimentVariables, nothing persisted): Node2 only; the refusals; the stage JSON read once at the
+    run's first point and kept in memory (a GVS-retried first attempt re-parses the same text and re-creates the lists);
+    run-local datasets and constants at the first point; per point the schedule, the factor tables at the live feedback
+    amplitudes (a problem is written to pgc3_refusal and refused, never clamped), the kernel lists, the kernel and the
+    host point records."""
+    if getattr(self, "which_node", None) != "bob":
+        raise ValueError("The PGC3 runs are Node2 only (which_node 'bob').")
+    if not str(getattr(self, "scan_variable1", None) or "dummy_variable").startswith("dummy_variable"):
+        raise ValueError("Scan dummy_variable (the point index P = stage_code x 100000 + local point) as scan variable 1.")
+    if getattr(self, "scan_variable2", None) is not None:
+        raise ValueError("No second scan variable in the PGC3 runs.")
+    if not self.enable_laser_feedback:
+        raise ValueError("enable_laser_feedback must be True (the factor tables follow the feedback amplitudes).")
+    if not (self.do_PGC_after_loading and self.PGC_and_RO_with_on_chip_beams):
+        raise ValueError("do_PGC_after_loading and PGC_and_RO_with_on_chip_beams must both be True (z light only inside the "
+                         "PGC window of z arms; RO1, RO2 and loading as deployed).")
+    if self.use_chopped_readout:
+        raise ValueError("use_chopped_readout must be False (the first shot uses the gated readout).")
+    if self.t_recooling_after_first_shot != 0:
+        raise ValueError("t_recooling_after_first_shot must be 0 (nothing may sit between the first shot and the release).")
+    if getattr(self, "monitor_magnetometer_in_end_measurement", False):
+        raise ValueError("monitor_magnetometer_in_end_measurement must be False (it would add ~223 ms per row).")
+    bad = sorted(k for k in (getattr(self, "authoritative_overrides", None) or {})
+                 if k.startswith(PGC3_FORBIDDEN_OVERRIDE_PREFIXES))
+    if bad:
+        raise ValueError("FORT, plates, PGC, readout, loading, coil and beam settings stay at their stored values; remove "
+                         + str(bad))
+    code, local = _pgc3_point_split(self.dummy_variable)
+    point = code * PGC3_POINT_STRIDE + local
+
+    first = not getattr(self, "_pgc3_initialized", False)
+    if first:
+        if getattr(self, "_pgc3_stage_text", None) is None:
+            with open(PGC3_STAGE_PATH, encoding="utf-8") as fh:      # universal newlines: the driver's text sha256
+                self._pgc3_stage_text = fh.read()
+        ref = {"f_dp_hz": self.f_cooling_DP_PGC, "a_dp": self.ampl_cooling_DP_PGC, "a_dp_mot": self.ampl_cooling_DP_MOT,
+               "t_ref_s": self.t_PGC_after_loading,
+               "max_ampl": [float(getattr(self, "stabilizer_AOM_A%d" % k).max_ampl) for k in range(1, 7)]}
+        self._pgc3_stage = _pgc3_parse_stage(self._pgc3_stage_text, ref)
+        self._pgc3_ref = ref
+    stage = self._pgc3_stage
+    ref = self._pgc3_ref
+    text = self._pgc3_stage_text
+    design = stage["design"]
+    if self.n_measurements != design["rows_per_point"]:
+        raise ValueError("n_measurements must equal the stage's rows_per_point %d (got %r)."
+                         % (design["rows_per_point"], self.n_measurements))
+    if code != stage["stage_code"]:
+        raise ValueError("point index %d belongs to stage code %d, but the stage file is %s (code %d): refused (a stale "
+                         "stage file never runs under another stage's points)."
+                         % (point, code, stage["stage_id"], stage["stage_code"]))
+    arm_t = _pgc3_arm_tables(stage, ref, self.core.ref_period)
+
+    if first:
+        for key in PGC3_ROW_DATASETS + PGC3_POINT_DATASETS_KERNEL + PGC3_POINT_DATASETS_HOST:
+            self.set_dataset(key, [], broadcast=False, persist=False, archive=True)
+        for key, value in (
+            ("pgc3_code_version", PGC3_CODE_VERSION),
+            ("pgc3_stage_json", text),
+            ("pgc3_stage_sha256", hashlib.sha256(text.encode("utf-8")).hexdigest()),
+            ("pgc3_design_sha256", _pgc3_design_sha256(stage)),
+            ("pgc3_stage_id", str(stage["stage_id"])),
+            ("pgc3_stage_code", int(stage["stage_code"])),
+            ("pgc3_revision", int(stage["revision"])),
+            ("pgc3_conditions", [str(c["id"]) for c in design["conditions"]]),
+            ("pgc3_cond_arm", [int(v) for v in arm_t["cond_arm"]]),
+            ("pgc3_cond_endpoint", [int(v) for v in arm_t["cond_ep"]]),
+            ("pgc3_arm_ids", [str(a["id"]) for a in design["arms"]]),
+            ("pgc3_arm_dp_f_hz", [float(v) for v in arm_t["dp_f"]]),
+            ("pgc3_arm_dp_ampl", [float(v) for v in arm_t["dp_a"]]),
+            ("pgc3_arm_z", [int(v) for v in arm_t["z"]]),
+            ("pgc3_arm_inplane", [int(v) for v in arm_t["ip"]]),
+            ("pgc3_arm_t_mu", [int(v) for v in arm_t["t_mu"]]),
+            ("pgc3_t_ref_mu", int(arm_t["t_ref_mu"])),
+            ("pgc3_ref_dp", [float(ref["f_dp_hz"]), float(ref["a_dp"])]),
+            ("pgc3_timing_mu", json.dumps(PGC3_TIMING_MU, sort_keys=True)),
+            ("pgc3_endpoints", "(a) released inside the PGC3 loader copy: A1-A4 RF off 23.792 us and the FORT RF off "
+             "33.792 us after the PGC light-off (no first shot, no other light; RO1 recorded -1); (b) the unchanged first "
+             "shot (recorded, never gating; RO1 light-on 1036.304 us after the PGC light-off), then A1-A4 off 20 us and "
+             "the FORT RF off 30.000 us after its light-off (release start = first-shot end stamp + 20000 mu); every row: "
+             "PGC light-off - light-on = the row's T in mu; recapture and second shot by the bt science path in every "
+             "row. Timing constants: pgc3_timing_mu"),
+            ("pgc3_rows_rule", "per stage block: for each condition (list order) and replicate, release_weight[t] release "
+             "rows at each release time t and zero_per_replicate zero-release controls (FORT on through a window of the "
+             "condition's release grid, cycling), then per_block background cells (FORT off 1000 us), in a random order "
+             "seeded by seed + block (np.random.RandomState); the row stream is blocks 0, 1, 2, ...; point P = stage_code "
+             "x 100000 + p takes rows [R p, R (p + 1)), R = rows_per_point. ctrl codes 0 release, 1 zero-release control, "
+             "2 background. bt_release_mu_of_row is the row's window for every row (controls and background cells "
+             "included); bt_control_of_row and bt_gate_of_row are not written; key every analysis on pgc3_cond_of_row / "
+             "pgc3_ctrl_of_row. A row with pgc3_flag_of_row bit 0 set ran the deployed recipe (its live amplitude left "
+             "the factor table's valid range): exclude it from its arm"),
+            ("pgc3_window", "the row's PGC light is applied right after the post-loading PGC cooling-DP write (the DP "
+             "frequency and amplitude; A1-A6 at the live feedback amplitude x the per-point factor table interpolated at "
+             "the row's live amplitude, or the live amplitude exactly; A1-A4 RF per the arm's in-plane switch; A5/A6 RF "
+             "per its z switch; the PGC duration T) and restored right after the PGC light-off (A5/A6 RF off at the "
+             "light-off; the DP back to f_cooling_DP_PGC / ampl_cooling_DP_PGC; A1-A6 back to the live feedback "
+             "amplitudes; A1-A4 RF on), in both loader branches; every other stage (loading, RO1, RO2, feedback) at the "
+             "deployed values. The uniform +2.512 us before the light-on (two more amplitude writes) and +3.768 us after "
+             "the light-off (the DP and A5/A6 restore writes) apply to every arm, the reference included. The MOT repump "
+             "is mixed into the cooling light upstream of the fiber AOMs (inferred), so the A1-A6 targets scale each "
+             "beam's repump during the PGC while the DP knobs do not: G changes the cooling / repump ratio, and the "
+             "repump window lengthens with T"),
+        ):
+            self.set_dataset(key, value, broadcast=False, persist=False, archive=True)
+
+    cond_s, ctrl_s, win_us, blk_s = _pgc3_schedule(design, local)
+    self._pgc3_sched_cond = [int(v) for v in cond_s]
+    self._pgc3_sched_ctrl = [int(v) for v in ctrl_s]
+    self._pgc3_sched_window_mu = [np.int64(int(round(w * 1e-6 / self.core.ref_period))) for w in win_us]
+    self._bt_release_mu = np.int64(self._pgc3_sched_window_mu[0])
+
+    a0 = [float(getattr(self, "stabilizer_AOM_A%d" % k).amplitude) for k in range(1, 7)]
+    max_ampl = [float(getattr(self, "stabilizer_AOM_A%d" % k).max_ampl) for k in range(1, 7)]
+    mode, tab, centre, problems = _pgc3_factor_tables(stage, a0, max_ampl)
+    if problems:
+        msg = ("PGC3 point %d refused (never clamped) at the live amplitudes %s: %s"
+               % (point, ["%.5f" % v for v in a0], "; ".join(problems)))
+        self.set_dataset("pgc3_refusal", msg, broadcast=False, persist=False, archive=True)
+        raise ValueError(msg)
+
+    na = len(design["arms"])
+    self._pgc3_n_arms = na
+    self._pgc3_cond_arm = [int(v) for v in arm_t["cond_arm"]]
+    self._pgc3_cond_ep = [int(v) for v in arm_t["cond_ep"]]
+    self._pgc3_dp_f = [float(v) for v in arm_t["dp_f"]]
+    self._pgc3_dp_a = [float(v) for v in arm_t["dp_a"]]
+    ### numpy bools: the ARTIQ 7 embedding types a list of Python bools as a list of int32 (fast_quote_list tests int first)
+    self._pgc3_z = [np.bool_(v) for v in arm_t["z"]]
+    self._pgc3_ip = [np.bool_(v) for v in arm_t["ip"]]
+    self._pgc3_t_mu = [np.int64(v) for v in arm_t["t_mu"]]
+    self._pgc3_t_ref_mu = np.int64(arm_t["t_ref_mu"])
+    self._pgc3_mode = [int(v) for v in mode]
+    self._pgc3_tab = [float(v) for v in tab]
+    self._pgc3_a0 = [float(v) for v in a0]
+    self._pgc3_ref_f = float(ref["f_dp_hz"])
+    self._pgc3_ref_a = float(ref["a_dp"])
+    ### row state written by _pgc3_row_light / the loader / the kernel (typed here for the compiler)
+    self._pgc3_row_f = 0.0
+    self._pgc3_row_a = 0.0
+    self._pgc3_row_z = False
+    self._pgc3_row_ip = False
+    self._pgc3_row_t = np.int64(0)
+    self._pgc3_row_flag = 0
+    self._pgc3_l1, self._pgc3_l2, self._pgc3_l3, self._pgc3_l4, self._pgc3_l5, self._pgc3_l6 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    self._pgc3_a1, self._pgc3_a2, self._pgc3_a3, self._pgc3_a4, self._pgc3_a5, self._pgc3_a6 = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    self._pgc3_t_pgc_on = np.int64(0)
+    self._pgc3_t_pgc_off = np.int64(0)
+    self._pgc3_t_release = np.int64(0)
+    self._pgc3_t_ro1_end = np.int64(0)
+
+    ### explicit 0.9 x max_ampl re-check of every table entry the kernel may apply (guaranteed by the tables; refused,
+    ### never clamped)
+    for m, md in enumerate(self._pgc3_mode):
+        if md == 0:
+            continue
+        b = m % 6
+        for jj in range(PGC3_TABLE_N):
+            f = self._pgc3_tab[m * PGC3_TABLE_N + jj]
+            live = a0[b] * (1.0 + PGC3_TABLE_STEP * (jj - PGC3_TABLE_CENTRE))
+            if f >= 0.0 and f * live > PGC3_CAP_FRACTION * max_ampl[b] + 1e-12:
+                raise ValueError("PGC3: table entry m %d j %d gives %s amplitude %.5f > %.2f x max_ampl %.5f (refused, never "
+                                 "clamped)" % (m, jj, PGC3_BEAMS[b], f * live, PGC3_CAP_FRACTION, max_ampl[b]))
+
+    _pgc3_kernel(self)
+    self._pgc3_initialized = True  ### only after a completed kernel call: a GVS-retried first attempt re-creates the lists
+
+    for key, value in (("pgc3_point_of_point", point), ("pgc3_a0_of_point", [float(v) for v in a0]),
+                       ("pgc3_fcentre_of_point", [float(v) for v in centre])):
+        self.append_to_dataset(key, value)
+
+
+@kernel
+def _pgc3_row_light(self, arm, br):
+    """
+    PGC3 ROW LIGHT (CPU only, no RTIO event; SPEC section 2.5): this row's PGC light for arm `arm` and branch `br`
+    (0 fresh, 1 reused), computed per beam exactly as _pgc3_row_factor (same formula, same order of operations) at the
+    live feedback amplitudes read now (so a loading-timeout feedback in the same loader call is followed). Identity beams
+    (mode 0) take the live amplitude exactly. When any beam is invalid (live outside the table's range, or an invalid
+    entry) the whole row reverts to the deployed recipe (deployed DP and T, live A1-A6, z off, in-plane on) and the row
+    flag is 1. Stores the live and applied A1-A6 amplitudes and the row's DP, T, z and in-plane values.
+    """
+    na = self._pgc3_n_arms
+    live = [self.stabilizer_AOM_A1.amplitude, self.stabilizer_AOM_A2.amplitude, self.stabilizer_AOM_A3.amplitude,
+            self.stabilizer_AOM_A4.amplitude, self.stabilizer_AOM_A5.amplitude, self.stabilizer_AOM_A6.amplitude]
+    amp = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    valid = True
+    for b in range(6):
+        m = (br * na + arm) * 6 + b
+        amp[b] = live[b]
+        if self._pgc3_mode[m] != 0:
+            u = (live[b] / self._pgc3_a0[b] - 1.0) * 100.0 + 15.0
+            if u < 0.0 or u > 30.0:
+                valid = False
+            else:
+                k = int(u)
+                if k > 29:
+                    k = 29
+                f0 = self._pgc3_tab[m * 31 + k]
+                f1 = self._pgc3_tab[m * 31 + k + 1]
+                if f0 < 0.0 or f1 < 0.0:
+                    valid = False
+                else:
+                    amp[b] = live[b] * (f0 + (u - float(k)) * (f1 - f0))
+    if valid:
+        self._pgc3_row_f = self._pgc3_dp_f[arm]
+        self._pgc3_row_a = self._pgc3_dp_a[br * na + arm]
+        self._pgc3_row_z = self._pgc3_z[arm]
+        self._pgc3_row_ip = self._pgc3_ip[arm]
+        self._pgc3_row_t = self._pgc3_t_mu[arm]
+        self._pgc3_row_flag = 0
+    else:
+        self._pgc3_row_f = self._pgc3_ref_f
+        self._pgc3_row_a = self._pgc3_ref_a
+        self._pgc3_row_z = False
+        self._pgc3_row_ip = True
+        self._pgc3_row_t = self._pgc3_t_ref_mu
+        self._pgc3_row_flag = 1
+        for b in range(6):
+            amp[b] = live[b]
+    self._pgc3_l1 = live[0]
+    self._pgc3_l2 = live[1]
+    self._pgc3_l3 = live[2]
+    self._pgc3_l4 = live[3]
+    self._pgc3_l5 = live[4]
+    self._pgc3_l6 = live[5]
+    self._pgc3_a1 = amp[0]
+    self._pgc3_a2 = amp[1]
+    self._pgc3_a3 = amp[2]
+    self._pgc3_a4 = amp[3]
+    self._pgc3_a5 = amp[4]
+    self._pgc3_a6 = amp[5]
+
+
+@kernel
+def load_MOT_and_FORT_until_atom_recycle_pgc3(self, arm, rel_a, ctrl):
+    """
+    PGC3 COPY (Node2 cooling optimization, stage 1, 2026-12-06) of load_MOT_and_FORT_until_atom_recycle_pgc2:
+    identical except the ### PGC3 statements in the two PGC blocks (SPEC section 2.3): _pgc3_row_light (CPU only)
+    computes the row's PGC light for its arm and branch (0 fresh, 1 reused); the PGC cooling-DP write takes the row's
+    DP frequency and amplitude (the deployed values for the reference arms); A1-A6 take the row's applied amplitudes
+    (live feedback amplitude x the per-point factor table interpolated at the live amplitude, or the live amplitude
+    exactly); A1-A4 RF follow the arm's in-plane switch and A5/A6 RF its z switch inside the PGC window only; the PGC
+    time is the arm's T; the light-on and light-off instants are recorded (CPU only); right after the light-off
+    A5/A6 RF go off, the DP returns to f_cooling_DP_PGC / ampl_cooling_DP_PGC, A1-A6 return to the live feedback
+    amplitudes and A1-A4 RF go back on (the deployed post-PGC state), before the arm-(a) slot. Nothing outside the
+    PGC light window changes; the stabilizer is never written, so nothing can persist. The PGC2 COPY it derives
+    from reads:
+    PGC2 COPY (Node2 2 x 2 PGC vs first readout, 2026-12-05) of load_MOT_and_FORT_until_atom_recycle_pgcb: identical
+    except the ### PGC2 lines: the PGC light-off instant is recorded (CPU only); in both PGC blocks the arm-(a)
+    release slot follows the restore group when rel_a is True (ctrl: zero-release control, FORT left on); the fresh
+    branch's post-PGC records sit before the MOT-dissipation wait, without their slack delays, so the loader returns
+    right after the PGC block in both branches. The PGCB COPY it derives from reads:
+    PGCB COPY (Node2 PGC beam balance, 2026-12-05) of load_MOT_and_FORT_until_atom_recycle: identical except the ### PGCB
+    lines in the two PGC blocks, which set the fiber AOMs A1-A4 to (live feedback amplitude x f1..f4) right after the PGC
+    cooling-DP set and back to the live feedback amplitudes right after the PGC light-off. Nothing outside the PGC light
+    window changes; the stabilizer itself is never written, so nothing can persist.
+
+    Before attempting to load MOT and FORT, it checks if there is already an atom in the FORT. If not, then it turns on the MOT and FORT
+    light at the same time and monitor SPCM0. Turn off the MOT as soon as an atom is trapped.
+
+    Turns ON the following at the beginning:
+        FORT AOM
+        Cooling DP
+        All fiber AOMs
+        MOT RP
+
+    Leaves the following OFF at the end:
+        Cooling DP
+        MOT RP
+
+    :param self: the experiment instance
+    :return:
+    """
+
+    ### First check if there is already an atom in the FORT based on RO2
+    delay(100 * us)
+    if self.measurement > 0:
+        if self.AllSPCMs_RO2/self.t_SPCM_second_shot > self.single_atom_threshold:
+            atom_loaded = True
+
+            ### Lower the FORT to science setpoint
+            self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+            ###########  PGC on the trapped atom  #############
+            if self.do_PGC_after_loading:
+                _pgc3_row_light(self, arm, 1)  ### PGC3 NEW (CPU only, no RTIO event): this row's PGC light; branch 1 = reused
+                ### Set the coils to PGC setting
+                self.zotino0.set_dac(
+                    [self.AZ_bottom_volts_PGC, -self.AZ_bottom_volts_PGC, self.AX_volts_PGC, self.AY_volts_PGC],
+                    channels=self.coil_channels)
+                delay(0.4 * ms)
+                ### set the cooling DP AOM to the PGC settings
+                self.dds_cooling_DP.set(frequency=self._pgc3_row_f, amplitude=self._pgc3_row_a)  ### PGC3 REPLACES the PGC DP set: the row's DP (the deployed values for the reference arms)
+                ### PGCB: this PGC's fiber-AOM amplitudes = the live feedback amplitude x factor (1.0 = original); the
+                ### cooling DP is still off, so no light reaches the atom while they change
+                self.dds_AOM_A1.set(frequency=self.AOM_A1_freq, amplitude=self._pgc3_a1)  ### PGC3 REPLACES (the row's applied amplitude)
+                self.dds_AOM_A2.set(frequency=self.AOM_A2_freq, amplitude=self._pgc3_a2)  ### PGC3 REPLACES (the row's applied amplitude)
+                self.dds_AOM_A3.set(frequency=self.AOM_A3_freq, amplitude=self._pgc3_a3)  ### PGC3 REPLACES (the row's applied amplitude)
+                self.dds_AOM_A4.set(frequency=self.AOM_A4_freq, amplitude=self._pgc3_a4)  ### PGC3 REPLACES (the row's applied amplitude)
+                ### PGC3: the z pair's amplitudes for this PGC (the live amplitude exactly unless a z arm); the cooling DP is still off
+                self.dds_AOM_A5.set(frequency=self.AOM_A5_freq, amplitude=self._pgc3_a5)  ### PGC3 NEW (+1.256 us)
+                self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self._pgc3_a6)  ### PGC3 NEW (+1.256 us)
+                delay(5 * us)  ### PGCB
+
+                self.dds_AOM_A1.sw.set_o(self._pgc3_row_ip)  ### PGC3 REPLACES sw.on() (same instant; off only in in-plane-off diagnostic arms)
+                self.dds_AOM_A2.sw.set_o(self._pgc3_row_ip)  ### PGC3 REPLACES sw.on() (same instant; off only in in-plane-off diagnostic arms)
+                self.dds_AOM_A3.sw.set_o(self._pgc3_row_ip)  ### PGC3 REPLACES sw.on() (same instant; off only in in-plane-off diagnostic arms)
+                self.dds_AOM_A4.sw.set_o(self._pgc3_row_ip)  ### PGC3 REPLACES sw.on() (same instant; off only in in-plane-off diagnostic arms)
+                delay(0.1 * ms)
+                self.dds_AOM_A5.sw.set_o(self._pgc3_row_z)  ### PGC3 REPLACES the flag-False sw.on() pair: z RF on in z arms only
+                self.dds_AOM_A6.sw.set_o(self._pgc3_row_z)  ### PGC3 REPLACES (with the line above)
+
+                self.dds_cooling_DP.sw.on()  ### turn on cooling
+                self._pgc3_t_pgc_on = now_mu()  ### PGC3 NEW (CPU only): the PGC light-on instant
+                self.ttl_repump_switch.off()  ### turn on MOT RP
+                delay_mu(self._pgc3_row_t)  ### PGC3 REPLACES delay(self.t_PGC_after_loading): the arm's PGC time (mu)
+                self.dds_cooling_DP.sw.off()  ### turn off cooling
+                self.ttl_repump_switch.on()  ### turn off MOT RP
+                self.dds_AOM_A5.sw.off()  ### PGC3 NEW (same instant): z RF off with the PGC light
+                self.dds_AOM_A6.sw.off()  ### PGC3 NEW (same instant)
+                self._pgc3_t_pgc_off = now_mu()  ### PGC3 REPLACES the _pgc2 stamp (CPU only): the PGC light-off instant
+                self.dds_cooling_DP.set(frequency=self.f_cooling_DP_PGC, amplitude=self.ampl_cooling_DP_PGC)  ### PGC3 NEW: the DP back to the deployed post-PGC setting
+                ### PGCB: back to the live feedback amplitudes before anything else (the light is off)
+                self.dds_AOM_A1.set(frequency=self.AOM_A1_freq, amplitude=self.stabilizer_AOM_A1.amplitude)
+                self.dds_AOM_A2.set(frequency=self.AOM_A2_freq, amplitude=self.stabilizer_AOM_A2.amplitude)
+                self.dds_AOM_A3.set(frequency=self.AOM_A3_freq, amplitude=self.stabilizer_AOM_A3.amplitude)
+                self.dds_AOM_A4.set(frequency=self.AOM_A4_freq, amplitude=self.stabilizer_AOM_A4.amplitude)
+                self.dds_AOM_A5.set(frequency=self.AOM_A5_freq, amplitude=self.stabilizer_AOM_A5.amplitude)  ### PGC3 NEW restore (live feedback amplitude)
+                self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self.stabilizer_AOM_A6.amplitude)  ### PGC3 NEW restore (live feedback amplitude)
+                delay(5 * us)  ### PGCB
+                self.dds_AOM_A1.sw.on()  ### PGC3 NEW: A1-A4 RF back on (the deployed post-PGC state; a no-op unless in-plane off)
+                self.dds_AOM_A2.sw.on()  ### PGC3 NEW: A1-A4 RF back on (the deployed post-PGC state; a no-op unless in-plane off)
+                self.dds_AOM_A3.sw.on()  ### PGC3 NEW: A1-A4 RF back on (the deployed post-PGC state; a no-op unless in-plane off)
+                self.dds_AOM_A4.sw.on()  ### PGC3 NEW: A1-A4 RF back on (the deployed post-PGC state; a no-op unless in-plane off)
+                ### PGC2: arm (a) release slot, right after the PGC light-off and the restore group; no readout, check or light
+                ### PGC2: before it. A1-A4 closed as at the bt release; FORT RF off for this row's window (the DDS keeps the science
+                ### PGC2: amplitude); a zero-release control waits the same window with the FORT on.
+                if rel_a:  ### PGC2
+                    delay(10 * us)  ### PGC2
+                    self.dds_AOM_A1.sw.off()  ### PGC2
+                    self.dds_AOM_A2.sw.off()  ### PGC2
+                    self.dds_AOM_A3.sw.off()  ### PGC2
+                    self.dds_AOM_A4.sw.off()  ### PGC2
+                    delay(10 * us)  ### PGC2
+                    self._pgc3_t_release = now_mu()  ### PGC3 REPLACES the _pgc2 stamp (CPU only)
+                    if not ctrl:  ### PGC2
+                        self.dds_FORT.sw.off()  ### PGC2
+                    delay_mu(self._bt_release_mu)  ### PGC2
+                    if not ctrl:  ### PGC2
+                        self.dds_FORT.sw.on()  ### PGC2
+            ###################################################
+        else:
+            atom_loaded = False
+    else:
+        atom_loaded = False
+
+
+    ### load an atom if atom_loaded = False
+    if not atom_loaded:
+
+        if self.monitors_for_atom_loading:
+            measure_Magnetometer(self)
+            delay(1*ms)
+            Sampler_test(self)
+            delay(1*ms)
+
+        ### Set the coils to MOT loading setting
+        self.zotino0.set_dac(
+            [self.AZ_bottom_volts_MOT, self.AZ_top_volts_MOT, self.AX_volts_MOT, self.AY_volts_MOT],
+            channels=self.coil_channels)
+
+        ### set the cooling DP AOM to the MOT settings
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+
+        self.dds_cooling_DP.sw.on()  ### turn on cooling
+        self.ttl_repump_switch.off()  ### turn on MOT RP
+
+        self.dds_AOM_A1.sw.on()
+        self.dds_AOM_A2.sw.on()
+        self.dds_AOM_A3.sw.on()
+        self.dds_AOM_A4.sw.on()
+        delay(0.1 * ms)
+        self.dds_AOM_A5.sw.on()
+        self.dds_AOM_A6.sw.on()
+
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)
+        self.dds_FORT.sw.on()
+
+        if self.which_node == 'alice':
+            delay(1 * ms)
+            self.zotino0.set_dac([3.5], self.UV_trig_channel)
+
+        max_tries = 100  ### Maximum number of attempts before running the feedback
+        atom_check_time = self.t_atom_check_time
+        try_n = 0
+        t_before_atom = now_mu() ### is used to calculate the loading time of atoms by atom_loading_time = t_after_atom - t_before_atom
+        t_after_atom = now_mu()
+        time_without_atom = 0.0
+
+        AllSPCMs_atom_check_loaded = 0 ### for initilization
+        AllSPCMs_atom_check_not_loaded = 0
+
+        while True:
+            while not atom_loaded and try_n < max_tries:
+                delay(100 * us)  ### Needs a delay of about 100us or maybe less
+                with parallel:
+                    self.ttl_SPCM0_counter.gate_rising(atom_check_time)
+                    self.ttl_SPCM1_counter.gate_rising(atom_check_time)
+                    self.ttl_SPCM0_OtherNode_counter.gate_rising(atom_check_time)
+                    self.ttl_SPCM1_OtherNode_counter.gate_rising(atom_check_time)
+
+                # AllSPCMs_atom_check = int((self.ttl_SPCM0_counter.fetch_count() + self.ttl_SPCM1_counter.fetch_count()) / 2)
+                AllSPCMs_atom_check = int(self.ttl_SPCM0_counter.fetch_count() + \
+                                           self.ttl_SPCM1_counter.fetch_count() + \
+                                           self.ttl_SPCM0_OtherNode_counter.fetch_count() + \
+                                           self.ttl_SPCM1_OtherNode_counter.fetch_count())
+                try_n += 1
+
+                ### To save only one photon counts of unloaded case for each loaded atom. Otherwise, the unloaded counts
+                ### would overwhelm the dataset.
+                if try_n==1:
+                    AllSPCMs_atom_check_not_loaded = AllSPCMs_atom_check
+
+                if AllSPCMs_atom_check / atom_check_time > self.single_atom_threshold_for_loading:
+                    delay(100 * us)  ### Needs a delay of about 100us or maybe less
+                    atom_loaded = True
+                    AllSPCMs_atom_check_loaded = AllSPCMs_atom_check
+
+
+            if atom_loaded:
+                self.set_dataset("time_without_atom", 0.0, broadcast=True) ### resetting time_without_atom when we load an atom
+                t_after_atom = now_mu()
+
+                ### just to check the histogram during atom loading to find a good single_atom_threshold_for_loading
+                self.append_to_dataset("AllSPCMs_atom_check_in_loading", AllSPCMs_atom_check_loaded)
+                self.append_to_dataset("AllSPCMs_atom_check_in_loading", AllSPCMs_atom_check_not_loaded)
+                delay(1 * ms)
+                break  ### Exit the outer loop if an atom is loaded
+
+            #### time_without_atom shows how long is passed from the previous atom loading. Calculated only when try_n > max_tries
+            delay(0.1 * ms)
+            t_no_atom = now_mu()
+            time_without_atom = self.core.mu_to_seconds(t_no_atom - t_before_atom)
+            self.set_dataset("time_without_atom", time_without_atom, broadcast=True)
+
+            ### If max_tries reached and still no atom, run feedback
+            if self.enable_laser_feedback:
+                delay(0.1 * ms) ### necessary to avoid underflow
+
+                ### Same as load_until_atom_smooth_FORT_recycle: the slack is
+                ### eaten by the set_dataset RPC above, NOT by the DRTIO
+                ### crossing -- both destinations measured the same 1 us
+                ### minimum lead, so Node1 is exposed here too. This branch has
+                ### already given up on the current loading attempt, so nothing
+                ### here is timing-critical.
+                self.core.break_realtime()
+
+                ### todo: set cooling_DP frequency to MOT loading in the stabilizer.
+                ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_Ro setting during feedback.
+                self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+                delay(0.1 * ms)
+                run_feedback_and_record_FORT_MM_power(self, record_power = False)
+                self.n_feedback_per_iteration += 1
+                # bug -- microwave dds and FORT are off after AOM feedback; not clear why yet. for now, just turn them back on
+                self.dds_microwaves.sw.on()
+                self.dds_FORT.sw.on()
+                delay(0.1 * ms)
+
+                try_n = 0
+
+        ### The loading loop above drains a few us of slack per iteration:
+        ### host RPCs advance wall clock while the timeline cursor does not
+        ### (set_dataset(broadcast) measured at ~4 us through this master,
+        ### plus print_async and the per-try CPU work), and nothing in the
+        ### loop ever restores it. After a few hundred tries the deficit
+        ### reaches milliseconds and the first RTIO event after the loop --
+        ### this Zotino write, channel 33 -- is submitted in the past.
+        ### Seen at -0.51 ms and -3.58 ms. The loop has just ended and
+        ### nothing here is timing-critical, so restore the slack.
+        self.core.break_realtime()
+
+        if self.which_node == 'alice':
+            self.zotino0.set_dac([0.0], self.UV_trig_channel)
+        delay(100*us)
+
+        ### Set the coils to PGC setting even when we don't want PGC. Effectively, this is turning off coils.
+        self.zotino0.set_dac(
+            [self.AZ_bottom_volts_PGC, -self.AZ_bottom_volts_PGC, self.AX_volts_PGC, self.AY_volts_PGC],
+            channels=self.coil_channels)
+        delay(0.4 * ms)
+
+        self.ttl_repump_switch.on()  ### turn off MOT RP
+        self.dds_cooling_DP.sw.off()  ### turn off cooling
+
+        ### PGC2: the fresh branch's post-PGC records, moved here from the end of the loader (async RPCs; their 1 ms +
+        ### PGC2: 10 ms slack delays dropped: the 51 ms wait below gives the slack). The atom's history is unchanged.
+        self.SPCM0_FORT_science = 0  ### PGC2 (moved)
+        self.atom_loading_time = self.core.mu_to_seconds(t_after_atom - t_before_atom)  ### PGC2 (moved)
+        self.append_to_dataset("Atom_loading_time", self.atom_loading_time)  ### PGC2 (moved)
+        self.append_to_dataset("atom_loading_wall_clock", now_mu())  ### PGC2 (moved; stamped before the dissipation wait)
+        self.n_atom_loaded_per_iteration += 1  ### PGC2 (moved)
+
+        delay(1 * ms)
+        delay(self.t_MOT_dissipation)  # should wait several ms for the MOT to dissipate
+
+        ### Lower the FORT to science setpoint
+        self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+
+
+        ###########  PGC on the trapped atom  #############
+        if self.do_PGC_after_loading:
+            _pgc3_row_light(self, arm, 0)  ### PGC3 NEW (CPU only, no RTIO event): this row's PGC light; branch 0 = fresh
+            ### set the cooling DP AOM to the PGC settings
+            self.dds_cooling_DP.set(frequency=self._pgc3_row_f, amplitude=self._pgc3_row_a)  ### PGC3 REPLACES the PGC DP set: the row's DP (the deployed values for the reference arms)
+            ### PGCB: this PGC's fiber-AOM amplitudes = the live feedback amplitude x factor (1.0 = original); the
+            ### cooling DP is still off, so no light reaches the atom while they change
+            self.dds_AOM_A1.set(frequency=self.AOM_A1_freq, amplitude=self._pgc3_a1)  ### PGC3 REPLACES (the row's applied amplitude)
+            self.dds_AOM_A2.set(frequency=self.AOM_A2_freq, amplitude=self._pgc3_a2)  ### PGC3 REPLACES (the row's applied amplitude)
+            self.dds_AOM_A3.set(frequency=self.AOM_A3_freq, amplitude=self._pgc3_a3)  ### PGC3 REPLACES (the row's applied amplitude)
+            self.dds_AOM_A4.set(frequency=self.AOM_A4_freq, amplitude=self._pgc3_a4)  ### PGC3 REPLACES (the row's applied amplitude)
+            ### PGC3: the z pair's amplitudes for this PGC (A5/A6 RF on since the MOT start; the cooling DP and the repump
+            ### PGC3: are off, so no light passes); A1-A4 RF (on since the MOT start) follow the in-plane switch
+            self.dds_AOM_A5.set(frequency=self.AOM_A5_freq, amplitude=self._pgc3_a5)  ### PGC3 NEW (+1.256 us)
+            self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self._pgc3_a6)  ### PGC3 NEW (+1.256 us)
+            self.dds_AOM_A1.sw.set_o(self._pgc3_row_ip)  ### PGC3 NEW (A1-A4 RF on since the MOT start: off only in in-plane-off diagnostic arms)
+            self.dds_AOM_A2.sw.set_o(self._pgc3_row_ip)  ### PGC3 NEW (A1-A4 RF on since the MOT start: off only in in-plane-off diagnostic arms)
+            self.dds_AOM_A3.sw.set_o(self._pgc3_row_ip)  ### PGC3 NEW (A1-A4 RF on since the MOT start: off only in in-plane-off diagnostic arms)
+            self.dds_AOM_A4.sw.set_o(self._pgc3_row_ip)  ### PGC3 NEW (A1-A4 RF on since the MOT start: off only in in-plane-off diagnostic arms)
+            delay(5 * us)  ### PGCB
+            self.dds_AOM_A5.sw.set_o(self._pgc3_row_z)  ### PGC3 REPLACES the on-chip sw.off() pair: z RF stays on in z arms only
+            self.dds_AOM_A6.sw.set_o(self._pgc3_row_z)  ### PGC3 REPLACES (with the line above)
+            self.ttl_repump_switch.off()  ### turn on MOT RP
+            self.dds_cooling_DP.sw.on()  ### turn on cooling
+            self._pgc3_t_pgc_on = now_mu()  ### PGC3 NEW (CPU only): the PGC light-on instant
+            # delay(10 * us)
+
+            delay_mu(self._pgc3_row_t)  ### PGC3 REPLACES delay(self.t_PGC_after_loading): the arm's PGC time (mu)
+            self.ttl_repump_switch.on()  ### turn off MOT RP
+            self.dds_cooling_DP.sw.off()  ### turn off cooling
+            self.dds_AOM_A5.sw.off()  ### PGC3 NEW (same instant): z RF off with the PGC light
+            self.dds_AOM_A6.sw.off()  ### PGC3 NEW (same instant)
+            self._pgc3_t_pgc_off = now_mu()  ### PGC3 REPLACES the _pgc2 stamp (CPU only): the PGC light-off instant
+            self.dds_cooling_DP.set(frequency=self.f_cooling_DP_PGC, amplitude=self.ampl_cooling_DP_PGC)  ### PGC3 NEW: the DP back to the deployed post-PGC setting
+            ### PGCB: back to the live feedback amplitudes before anything else (the light is off)
+            self.dds_AOM_A1.set(frequency=self.AOM_A1_freq, amplitude=self.stabilizer_AOM_A1.amplitude)
+            self.dds_AOM_A2.set(frequency=self.AOM_A2_freq, amplitude=self.stabilizer_AOM_A2.amplitude)
+            self.dds_AOM_A3.set(frequency=self.AOM_A3_freq, amplitude=self.stabilizer_AOM_A3.amplitude)
+            self.dds_AOM_A4.set(frequency=self.AOM_A4_freq, amplitude=self.stabilizer_AOM_A4.amplitude)
+            self.dds_AOM_A5.set(frequency=self.AOM_A5_freq, amplitude=self.stabilizer_AOM_A5.amplitude)  ### PGC3 NEW restore (live feedback amplitude)
+            self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self.stabilizer_AOM_A6.amplitude)  ### PGC3 NEW restore (live feedback amplitude)
+            delay(5 * us)  ### PGCB
+            self.dds_AOM_A1.sw.on()  ### PGC3 NEW: A1-A4 RF back on (the deployed post-PGC state; a no-op unless in-plane off)
+            self.dds_AOM_A2.sw.on()  ### PGC3 NEW: A1-A4 RF back on (the deployed post-PGC state; a no-op unless in-plane off)
+            self.dds_AOM_A3.sw.on()  ### PGC3 NEW: A1-A4 RF back on (the deployed post-PGC state; a no-op unless in-plane off)
+            self.dds_AOM_A4.sw.on()  ### PGC3 NEW: A1-A4 RF back on (the deployed post-PGC state; a no-op unless in-plane off)
+            ### PGC2: arm (a) release slot, right after the PGC light-off and the restore group; no readout, check or light
+            ### PGC2: before it. A1-A4 closed as at the bt release; FORT RF off for this row's window (the DDS keeps the science
+            ### PGC2: amplitude); a zero-release control waits the same window with the FORT on.
+            if rel_a:  ### PGC2
+                delay(10 * us)  ### PGC2
+                self.dds_AOM_A1.sw.off()  ### PGC2
+                self.dds_AOM_A2.sw.off()  ### PGC2
+                self.dds_AOM_A3.sw.off()  ### PGC2
+                self.dds_AOM_A4.sw.off()  ### PGC2
+                delay(10 * us)  ### PGC2
+                self._pgc3_t_release = now_mu()  ### PGC3 REPLACES the _pgc2 stamp (CPU only)
+                if not ctrl:  ### PGC2
+                    self.dds_FORT.sw.off()  ### PGC2
+                delay_mu(self._bt_release_mu)  ### PGC2
+                if not ctrl:  ### PGC2
+                    self.dds_FORT.sw.on()  ### PGC2
+        ###################################################
+
+        ### PGC2: the post-PGC records were moved before the MOT-dissipation wait; the loader returns here
+
+
+@kernel
+def _pgc3_kernel(self):
+    """
+    PGC3 KERNEL (Node2 cooling optimization, stage 1 (n2opt), 2026-12-06; SPEC section 2.6) = the PGC2 kernel with these
+    changes (### PGC3): each row's condition (arm x endpoint), control type (0 release, 1 zero-release control,
+    2 background cell) and window come from the host's per-point schedule of the stage JSON; one load per row and no
+    confirm loop, so no readout gates a row and every trial is kept; the PGC3 loader copy applies the row's arm in its
+    PGC block and restores the deployed light right after the PGC light-off; endpoint (a): released inside the loader
+    33.792 us after the PGC light-off (no first shot in the row; RO1 recorded as -1); endpoint (b): the PGC2 (b) path
+    verbatim (first_shot unchanged, recorded, never gating; 10 us, A1-A4 closed, 10 us, the release); then the bt
+    post-release path verbatim in every row (recapture at science, second shot); per-row records (condition, control
+    type, window, release start, loads, FORT level, PGC light-on / light-off, first-shot end, revert flag, loading-timeout
+    feedbacks, the row's light) and per-point records (FORT amplitudes and APD, live A1-A6 amplitudes, PD monitors).
+    The (c) endpoint of PGC2 is not carried.
+    """
+
+    self.core.reset()
+    delay(1 * ms)
+
+    ### BT: parity_11 moves the 780 waveplates here (move_to_target_deg x 2, delay(10 ms)); not done
+    self.core.reset()
+
+    self.n_feedback_per_iteration = 2  ### BT (record only, as the holding kernels)
+    self.n_atom_loaded_per_iteration = 0  ### BT (record only)
+
+    if self.enable_laser_feedback:
+        delay(0.1 * ms)
+        ### set the cooling DP AOM to the MOT settings. Otherwise, DP might be at f_cooling_RO setting during feedback.
+        self.dds_cooling_DP.set(frequency=self.f_cooling_DP_MOT, amplitude=self.ampl_cooling_DP_MOT)
+        delay(0.1 * ms)
+        run_feedback_and_record_FORT_MM_power(self)
+        self.dds_microwaves.sw.on()
+
+    self.core.reset()
+    self.dds_microwaves.set_phase_mode(PHASE_MODE_CONTINUOUS)
+    self.dds_microwaves.set(frequency=self.f_microwaves_11_dds, amplitude=dB_to_V(self.p_microwaves))
+    delay(1 * ms)
+    self.dds_microwaves.sw.on()  ### turns on the DDS not the switch
+    self.ttl_microwave_switch.on()  ### close the switch
+
+    self.dds_MW_RF.set_phase_mode(PHASE_MODE_ABSOLUTE)
+    self.dds_MW_RF.set(frequency=self.f_MW_RF_dds, amplitude=dB_to_V(self.p_MW_RF_dds))
+    self.dds_MW_RF.sw.off()
+    delay(1 * ms)
+
+    ### BT: the point's FORT amplitudes after the feedback, and the FORT APD at the science amplitude and with the FORT RF
+    ### off (200 samples each, 1 ms settling; the holding kernels' block at amplitudes[1]). No atom is held here. Placed
+    ### after the last core.reset() so no reset can discard its events. Leaves the FORT on at the loading amplitude.
+    a_fb0 = self.stabilizer_FORT.amplitudes[0]
+    a_fb1 = self.stabilizer_FORT.amplitudes[1]
+    a_fb2 = self.stabilizer_FORT.amplitudes[2]
+    APD_buf = np.array([0.0] * 8)
+    level_APD_V = 0.0
+    level_APD_dark_V = 0.0
+    self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitudes[1])
+    self.dds_FORT.sw.on()
+    delay(1 * ms)
+    for i in range(200):
+        if self.which_node == 'alice':
+            self.sampler1.sample(APD_buf)
+        elif self.which_node == 'bob':
+            self.sampler0.sample(APD_buf)
+        delay(0.1 * ms)
+        level_APD_V += APD_buf[6]
+    level_APD_V /= 200
+    self.dds_FORT.sw.off()
+    delay(1 * ms)
+    for i in range(200):
+        if self.which_node == 'alice':
+            self.sampler1.sample(APD_buf)
+        elif self.which_node == 'bob':
+            self.sampler0.sample(APD_buf)
+        delay(0.1 * ms)
+        level_APD_dark_V += APD_buf[6]
+    level_APD_dark_V /= 200
+    self.dds_FORT.set(frequency=self.f_FORT, amplitude=self.stabilizer_FORT.amplitude)
+    self.dds_FORT.sw.on()
+    delay(0.1 * ms)
+    self.core.break_realtime()
+    delay(1 * ms)
+
+    delay(10 * ms)  ### PGC2: no DMA (no optical pumping in this diagnostic)
+
+    self.measurement = 0  # advances in end_measurement
+
+    self.core.break_realtime()
+
+    while self.measurement < self.n_measurements:
+
+        ### BT (CPU only, no RTIO event): the row type, the loader count before this row, and the row records' defaults
+        ### PGC3 (CPU only, no RTIO event): this row's condition, control type and window from the per-point schedule
+        cond = self._pgc3_sched_cond[self.measurement]  ### PGC3 REPLACES the arm lookup: the row's condition
+        ctype = self._pgc3_sched_ctrl[self.measurement]  ### PGC3 REPLACES
+        self._bt_release_mu = self._pgc3_sched_window_mu[self.measurement]  ### PGC3 REPLACES
+        is_control = ctype == 1
+        arm = self._pgc3_cond_arm[cond]  ### PGC3 NEW: the condition's arm
+        endpoint = self._pgc3_cond_ep[cond]  ### PGC3 REPLACES: 0 (a), 1 (b)
+        self._pgc3_t_ro1_end = int64(-1)  ### PGC3 REPLACES the local t_ro1_end (a row-state attribute; -1 in (a) rows)
+        loads_before = self.n_atom_loaded_per_iteration
+        fb_before = self.n_feedback_per_iteration  ### PGC3 NEW: loading-timeout feedbacks in this row's load
+        t_release = int64(0)
+        release_mu = int64(0)
+        rel_a = endpoint == 0  ### PGC2
+
+        self.core.break_realtime()
+        self.ttl_exc0_switch.on()  # turns off the excitation
+        delay(1 * ms)
+
+        ### PGC2: one load per row, no confirm loop (no readout gates the row; every trial is kept)
+        load_MOT_and_FORT_until_atom_recycle_pgc3(self, arm, rel_a, is_control)  ### PGC3 REPLACES the PGC2 loader call
+        if rel_a:
+            ### PGC2 arm (a): released inside the loader 30 us after the PGC light-off; no first shot in this row
+            ### PGC3: 33.792 us after the PGC light-off in the PGC3 loader (the DP and A5/A6 restore writes)
+            t_release = self._pgc3_t_release  ### PGC3 REPLACES
+            self.SPCM0_RO1 = -1
+            self.SPCM1_RO1 = -1
+            self.SPCM0_OtherNode_RO1 = -1
+            self.SPCM1_OtherNode_RO1 = -1
+            self.AllSPCMs_RO1 = -1
+        else:
+            ### PGC2 arms (b) and (c): the science kernel's pre-RO1 lines, then the unchanged first_shot (b) or its dark
+            ### copy (c), recorded and not gating; the release 30 us after the first-shot light-off
+            delay(1 * ms)
+            self.ttl_microwave_switch.on()  ### close the switch
+            delay(20*us)
+            self.dds_microwaves.sw.on()  ### turns on the DDS not the switch
+
+            first_shot(self)  ### PGC3 REPLACES the (b) / (c) choice: endpoint (b) only, first_shot unchanged, never gating
+            self._pgc3_t_ro1_end = now_mu()  ### PGC3 REPLACES (CPU only): first-shot light-off + 10 us
+
+            delay(10 * us)
+            self.dds_AOM_A1.sw.off()
+            self.dds_AOM_A2.sw.off()
+            self.dds_AOM_A3.sw.off()
+            self.dds_AOM_A4.sw.off()
+            delay(10 * us)
+
+            ### PGC2 arms (b)/(c) release slot (first-shot light-off + 30 us)
+            t_release = now_mu()
+            if not is_control:
+                self.dds_FORT.sw.off()
+            delay_mu(self._bt_release_mu)
+            if not is_control:
+                self.dds_FORT.sw.on()
+        release_mu = self._bt_release_mu
+
+        ### PGC2: the bt kernel's post-release path, verbatim, in every arm
+        delay(20 * us)
+        excitation_cycle = 1
+
+        delay(5*us)
+        ### Restore feedback amplitudes while RF switches are off
+        self.dds_AOM_A5.set(frequency=self.AOM_A5_freq, amplitude=self.stabilizer_AOM_A5.amplitude)
+        self.dds_AOM_A6.set(frequency=self.AOM_A6_freq, amplitude=self.stabilizer_AOM_A6.amplitude)
+
+        delay(1 * ms)
+        second_shot(self)
+
+        if self.t_recooling_after_first_shot > 0:
+            recooling_after_first_shot(self)
+
+        delay(1 * ms)
+
+        self.dds_AOM_A1.sw.off()
+        self.dds_AOM_A2.sw.off()
+        self.dds_AOM_A3.sw.off()
+        self.dds_AOM_A4.sw.off()
+        self.dds_AOM_A5.sw.off()
+        self.dds_AOM_A6.sw.off()
+
+
+        end_measurement(self)  ### BT: no `self.measurement -= 1` before it (parity_11 counts heralds; here a row is one)
+
+        ### BT (record only): per-row records under end_measurement's guard, so row i matches row i of AllSPCMs_RO1/RO2
+        ### (after their seed rows)
+        if not self.in_health_check:
+            self.append_to_dataset('pgc3_cond_of_row', cond)  ### PGC3 NEW (record only)
+            self.append_to_dataset('pgc3_ctrl_of_row', ctype)  ### PGC3 NEW (record only)
+            self.append_to_dataset('bt_release_mu_of_row', release_mu)
+            self.append_to_dataset('bt_release_start_mu_of_row', t_release)
+            self.append_to_dataset('bt_loads_of_row', self.n_atom_loaded_per_iteration - loads_before)
+            self.append_to_dataset('bt_level_amplitude_of_row', self.stabilizer_FORT.amplitudes[1])
+            self.append_to_dataset('pgc3_pgc_on_mu_of_row', self._pgc3_t_pgc_on)  ### PGC3 NEW (record only)
+            self.append_to_dataset('pgc3_pgc_off_mu_of_row', self._pgc3_t_pgc_off)  ### PGC3 NEW (record only)
+            self.append_to_dataset('pgc3_ro1_end_mu_of_row', self._pgc3_t_ro1_end)  ### PGC3 NEW (record only)
+            self.append_to_dataset('pgc3_flag_of_row', self._pgc3_row_flag)  ### PGC3 NEW (record only)
+            self.append_to_dataset('pgc3_timeouts_of_row', self.n_feedback_per_iteration - fb_before)  ### PGC3 NEW (record only)
+            self.append_to_dataset('pgc3_light_of_row', [self._pgc3_l1, self._pgc3_l2, self._pgc3_l3, self._pgc3_l4, self._pgc3_l5,  ### PGC3 NEW (record only)
+                                                         self._pgc3_l6, self._pgc3_a1, self._pgc3_a2, self._pgc3_a3, self._pgc3_a4,
+                                                         self._pgc3_a5, self._pgc3_a6, self._pgc3_row_f, self._pgc3_row_a,
+                                                         float(self._pgc3_row_t), 1.0 if self._pgc3_row_z else 0.0,
+                                                         1.0 if self._pgc3_row_ip else 0.0])
+            self.core.break_realtime()
+
+        delay(5 * ms)
+
+        self.append_to_dataset('n_excitation_cycles', excitation_cycle)
+        delay(1 * ms)
+
+    self.core.break_realtime()
+    delay(1 * ms)
+    self.append_to_dataset('n_feedback_per_iteration', self.n_feedback_per_iteration)
+    self.append_to_dataset('n_atom_loaded_per_iteration', self.n_atom_loaded_per_iteration)
+    self.append_to_dataset('bt_amplitude_loading_of_point', a_fb0)
+    self.append_to_dataset('bt_amplitude_science_of_point', a_fb1)
+    self.append_to_dataset('bt_amplitude_holding_of_point', a_fb2)
+    self.append_to_dataset('bt_APD_level_V_of_point', level_APD_V)
+    self.append_to_dataset('bt_APD_dark_V_of_point', level_APD_dark_V)
+    self.append_to_dataset('pgc3_live_amp_of_point', [self.stabilizer_AOM_A1.amplitude, self.stabilizer_AOM_A2.amplitude,  ### PGC3 NEW (record only)
+                                                      self.stabilizer_AOM_A3.amplitude, self.stabilizer_AOM_A4.amplitude,
+                                                      self.stabilizer_AOM_A5.amplitude, self.stabilizer_AOM_A6.amplitude])
+    self.append_to_dataset('pgc3_monitor_of_point', [self.stabilizer_AOM_A1.value_normalized,  ### PGC3 NEW (record only)
+                                                     self.stabilizer_AOM_A2.value_normalized,
+                                                     self.stabilizer_AOM_A3.value_normalized,
+                                                     self.stabilizer_AOM_A4.value_normalized,
+                                                     self.stabilizer_AOM_A5.value_normalized,
+                                                     self.stabilizer_AOM_A6.value_normalized])
+    delay(5 * ms)
